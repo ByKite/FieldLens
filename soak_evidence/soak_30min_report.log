@@ -1,0 +1,28 @@
+
+[2026-12-06 08:40:16] === FieldLens 30-Minute Stability Soak Test Starting (target=1860s) ===
+[2026-12-06 08:40:28] Launched com.bykite.fieldlens with PID=9885
+[2026-12-06 08:40:36] Cycle #0 elapsed=0s pid=9885 PSS=217.7MB Java=14MB Native=45MB action=开启自动波束扫描
+[2026-12-06 08:42:11] Cycle #1 elapsed=95s pid=9885 PSS=224.1MB Java=15.7MB Native=46.5MB action=实体\+网格
+[2026-12-06 08:43:48] Cycle #2 elapsed=191s pid=9885 PSS=225.4MB Java=15.9MB Native=47MB action=8×8 毫米波
+[2026-12-06 08:45:24] Cycle #3 elapsed=288s pid=9885 PSS=224.8MB Java=16.6MB Native=45.6MB action=切比雪夫
+[2026-12-06 08:46:59] Cycle #4 elapsed=383s pid=9885 PSS=226.1MB Java=17.8MB Native=45.6MB action=开启自动波束扫描
+[2026-12-06 08:48:34] Cycle #5 elapsed=478s pid=9885 PSS=226.1MB Java=15.6MB Native=47.6MB action=栅瓣干涉阵
+[2026-12-06 08:50:09] Cycle #6 elapsed=574s pid=9885 PSS=226.1MB Java=15.4MB Native=46.7MB action=全息线框
+[2026-12-06 08:51:44] Cycle #7 elapsed=669s pid=9885 PSS=228.9MB Java=17.8MB Native=47MB action=热力实体
+[2026-12-06 08:53:19] Cycle #8 elapsed=763s pid=9885 PSS=226.4MB Java=14.2MB Native=48.2MB action=半波偶极子
+[2026-12-06 08:54:53] Cycle #9 elapsed=858s pid=9885 PSS=231.6MB Java=19.1MB Native=48.3MB action=四单元八木
+[2026-12-06 08:56:28] Cycle #10 elapsed=953s pid=9885 PSS=230.8MB Java=18.2MB Native=48.3MB action=8元圆阵
+[2026-12-06 08:56:31] Captured 15-minute midpoint screenshot
+[2026-12-06 08:58:06] Cycle #11 elapsed=1051s pid=9885 PSS=225.6MB Java=14.5MB Native=46.8MB action=4×4 相控阵
+[2026-12-06 08:59:41] Cycle #12 elapsed=1146s pid=9885 PSS=208.1MB Java=4.7MB Native=3.3MB action=汉明
+[2026-12-06 09:01:16] Cycle #13 elapsed=1241s pid=9885 PSS=208.3MB Java=7.1MB Native=7.4MB action=开启自动波束扫描
+[2026-12-06 09:02:50] Cycle #14 elapsed=1336s pid=9885 PSS=220.2MB Java=13.9MB Native=10.4MB action=none
+[2026-12-06 09:04:26] Cycle #15 elapsed=1430s pid=9885 PSS=216.5MB Java=10.2MB Native=10.6MB action=实体\+网格
+[2026-12-06 09:06:01] Cycle #16 elapsed=1525s pid=9885 PSS=218.7MB Java=11.6MB Native=11.2MB action=8×8 毫米波
+[2026-12-06 09:07:36] Cycle #17 elapsed=1620s pid=9885 PSS=219.7MB Java=12.5MB Native=11.3MB action=切比雪夫
+[2026-12-06 09:09:10] Cycle #18 elapsed=1715s pid=9885 PSS=216.8MB Java=9.6MB Native=11.4MB action=开启自动波束扫描
+[2026-12-06 09:10:47] Cycle #19 elapsed=1810s pid=9885 PSS=223.5MB Java=15.8MB Native=11.6MB action=栅瓣干涉阵
+[2026-12-06 09:12:23] Cycle #20 elapsed=1907s pid=9885 PSS=218.1MB Java=11.8MB Native=10.2MB action=全息线框
+[2026-12-06 09:12:26] === SOAK SUMMARY ===
+[2026-12-06 09:12:26] Elapsed=1916s InitialPID=9885 FinalPID=9885 Heartbeats=7 FatalOrErrorHits=0
+[2026-12-06 09:12:26] SOAK RESULT: PASS (Continuous >= 30 min, 0 crashes, 0 ANR, 0 3D update errors)

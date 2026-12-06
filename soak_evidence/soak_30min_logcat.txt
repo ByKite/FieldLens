@@ -1,0 +1,13 @@
+--------- beginning of main
+12-06 09:06:00.358  9885  9885 E FieldLens: Auto-sweep stopped
+12-06 09:06:00.359  9885  9885 E FieldLens: Preset selected: pa_8x8
+12-06 09:06:21.507  9885  9939 E FieldLens: HEARTBEAT uptime=1560s sims=4761 heapMB=11 preset=pa_8x8 D0=22.8dBi
+12-06 09:07:21.516  9885  9939 E FieldLens: HEARTBEAT uptime=1620s sims=4761 heapMB=10 preset=pa_8x8 D0=22.8dBi
+12-06 09:08:21.522  9885  9939 E FieldLens: HEARTBEAT uptime=1680s sims=4762 heapMB=9 preset=pa_8x8 D0=21.8dBi
+12-06 09:09:09.971  9885  9885 E FieldLens: Auto-sweep started
+12-06 09:09:21.528  9885  9940 E FieldLens: HEARTBEAT uptime=1740s sims=4858 heapMB=9 preset=pa_8x8 D0=21.8dBi
+12-06 09:10:21.534  9885  9940 E FieldLens: HEARTBEAT uptime=1800s sims=5354 heapMB=8 preset=pa_8x8 D0=21.9dBi
+12-06 09:10:46.645  9885  9885 E FieldLens: Auto-sweep stopped
+12-06 09:10:46.645  9885  9885 E FieldLens: Preset selected: grating_demo
+12-06 09:11:21.541  9885  9939 E FieldLens: HEARTBEAT uptime=1860s sims=5563 heapMB=12 preset=grating_demo D0=12.8dBi
+12-06 09:12:21.549  9885  9939 E FieldLens: HEARTBEAT uptime=1920s sims=5563 heapMB=7 preset=grating_demo D0=12.8dBi

@@ -1,0 +1,21 @@
+=== FieldLens Cold-Start / Exit / Relaunch Lifecycle Smoke Test (2026-12-06 09:12:55) ===
+1. After force-stop: PID='' (expected empty)
+2. Cold launch #1: PID=14479
+3a. Clicked preset '栅瓣干涉阵' (node=n_Xf79_FJL3kTgIZkWlZfGTNva)
+3b. Clicked '+ AI 射频助教' (node=n_kBn7I5-XFAsuahPvLZdKi2XT)
+4. After exit + force-stop: PID='' (expected empty)
+5. Relaunch cold start #2: PID=14703 (new PID != 14479)
+6. Post-relaunch interaction '切比雪夫' clicked (node=n_fhL_z4DPWFIbQzQcmUm0iAyN)
+7. Logcat fatal/error hits: 0
+--- FieldLens Logcat Tail ---
+--------- beginning of main
+12-06 09:12:58.649 14479 14479 E FieldLens: FieldLensApplication onCreate: booting PICO Spatial app
+12-06 09:13:03.311 14479 14479 E FieldLens3D: RfVolumeStage mounted (Form.Volumetric)
+12-06 09:13:03.465 14479 14479 E FieldLens: Auto-opened 3D Volumetric Stage + Polar/Smith Analyzer
+12-06 09:13:04.188 14479 14479 E FieldLens3D: 3D Volumetric RF stage initialized: verts=3105, tris=5984, elements=16
+12-06 09:13:10.110 14479 14479 E FieldLens: Preset selected: grating_demo
+12-06 09:13:25.154 14703 14703 E FieldLens: FieldLensApplication onCreate: booting PICO Spatial app
+12-06 09:13:28.394 14703 14703 E FieldLens3D: RfVolumeStage mounted (Form.Volumetric)
+12-06 09:13:28.926 14703 14703 E FieldLens3D: 3D Volumetric RF stage initialized: verts=3105, tris=5984, elements=16
+12-06 09:13:28.994 14703 14703 E FieldLens: Auto-opened 3D Volumetric Stage + Polar/Smith Analyzer
+LIFECYCLE SMOKE RESULT: PASS
