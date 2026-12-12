@@ -72,7 +72,7 @@ enum class WindowFunction(
     val shortTitle: String,
 ) {
     UNIFORM("uniform", "均匀加权 (Uniform)", "均匀"),
-    CHEBYSHEV("chebyshev", "切比雪夫 (-25dB)", "切比雪夫"),
+    CHEBYSHEV("chebyshev", "切比雪夫 (Dolph-Chebyshev)", "切比雪夫"),
     HAMMING("hamming", "汉明窗 (Hamming)", "汉明"),
     BINOMIAL("binomial", "二项式 (零旁瓣)", "二项式"),
 }
@@ -83,9 +83,9 @@ enum class ScaleMode(val titleZh: String) {
 }
 
 enum class RenderStyle(val titleZh: String) {
-    SOLID_GLOW("热力实体"),
-    SOLID_WIRE("实体+网格"),
-    WIREFRAME("全息线框"),
+    SOLID_GLOW("热力曲面"),
+    SOLID_WIRE("曲面网格"),
+    WIREFRAME("结构线框"),
 }
 
 data class AntennaElement(
@@ -149,6 +149,7 @@ data class LobeMeshData(
     val mainBeamDirX: Float,        // Unit vector of main lobe peak in Y-up 3D coords
     val mainBeamDirY: Float,
     val mainBeamDirZ: Float,
+    val columns: Int,              // azimuth samples including the duplicated seam
 )
 
 data class SimulationResult(

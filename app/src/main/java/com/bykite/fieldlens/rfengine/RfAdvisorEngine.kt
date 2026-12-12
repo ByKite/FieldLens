@@ -9,6 +9,27 @@ import kotlin.math.abs
  */
 object RfAdvisorEngine {
 
+    fun compare(before: SimulationResult, after: SimulationResult): String? {
+        val p = before.params
+        val q = after.params
+        if (p.customElements != null || !p.preset.supportsSteering || p == q) return null
+        val a = before.metrics
+        val b = after.metrics
+        return when {
+            p.copy(windowFunction = q.windowFunction) == q ->
+                "%s → %s · SLL %.1f → %.1f dB · E 面 HPBW %.1f° → %.1f°".format(
+                    Locale.US, p.windowFunction.shortTitle, q.windowFunction.shortTitle,
+                    a.peakSidelobeDb, b.peakSidelobeDb, a.hpbwEPlaneDeg, b.hpbwEPlaneDeg
+                )
+            a.hasGratingLobe != b.hasGratingLobe && p.copy(spacingLambda = q.spacingLambda) == q ->
+                "间距 %.2fλ → %.2fλ · %s · VSWR（教学近似）%.2f → %.2f".format(
+                    Locale.US, p.spacingLambda, q.spacingLambda,
+                    if (b.hasGratingLobe) "出现栅瓣" else "栅瓣消除", a.activeVswr, b.activeVswr
+                )
+            else -> null
+        }
+    }
+
     fun diagnose(result: SimulationResult): List<RfDiagnostic> {
         val params = result.params
         val m = result.metrics
@@ -22,8 +43,7 @@ object RfAdvisorEngine {
                     id = "grating_lobe",
                     severity = DiagnosticSeverity.CRITICAL,
                     titleZh = "检测到空间栅瓣溢出 (Grating Lobe)",
-                    explanationZh = "当前阵元电间距 d=${"%.2f".format(params.spacingLambda)}λ 超出无栅瓣判据上限 " +
-                        "d_max = λ/(1+|sin θ₀|) = ${"%.2f".format(m.gratingLobeMarginLambda)}λ，空间出现虚假高增益主瓣，严重分散发射功率并引发同频干扰。",
+                    explanationZh = "间距 ${"%.2f".format(params.spacingLambda)}λ，超过保守参考值 ${"%.2f".format(m.gratingLobeMarginLambda)}λ。先缩小间距消除栅瓣，再调加权压低旁瓣。",
                     actionLabelZh = "一键收敛间距至 ${"%.2f".format(safeD)}λ",
                     fixParams = { p -> p.copy(spacingLambda = safeD) },
                 )
@@ -31,7 +51,7 @@ object RfAdvisorEngine {
         }
 
         // 2. High Sidelobe Warning (on steerable arrays)
-        if ((params.preset.supportsSteering || params.customElements != null) &&
+        if (!m.hasGratingLobe && params.preset.supportsSteering && params.customElements == null &&
             m.peakSidelobeDb > -16.5f &&
             params.windowFunction == WindowFunction.UNIFORM
         ) {
@@ -40,8 +60,8 @@ object RfAdvisorEngine {
                     id = "high_sidelobe",
                     severity = DiagnosticSeverity.WARNING,
                     titleZh = "旁瓣电平偏高 (SLL = ${"%.1f".format(m.peakSidelobeDb)} dB)",
-                    explanationZh = "均匀幅度激励下矩形阵列第一旁瓣理论值约 -13.2 dB，易受邻道强干扰。改用 Dolph-Chebyshev 加权可在小幅展宽主瓣的代价下将等纹波旁瓣压低至 -22 dB 以下。",
-                    actionLabelZh = "切换切比雪夫加权 (-25 dB)",
+                    explanationZh = "切比雪夫加权通常能压低旁瓣，但主瓣可能变宽。切换后对比 SLL 和半功率波束宽度（HPBW）。",
+                    actionLabelZh = "切换切比雪夫加权",
                     fixParams = { p -> p.copy(windowFunction = WindowFunction.CHEBYSHEV) },
                 )
             )
@@ -82,9 +102,9 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "rf_healthy",
                     severity = DiagnosticSeverity.OK,
-                    titleZh = "辐射场与阻抗匹配状态优良",
-                    explanationZh = "无栅瓣溢出，方向性系数 D₀ = ${"%.1f".format(m.directivityDbi)} dBi，" +
-                        "最高旁瓣 SLL = ${"%.1f".format(m.peakSidelobeDb)} dB，端口驻波比 VSWR = ${"%.2f".format(m.activeVswr)}（S11 = ${"%.1f".format(m.activeS11Db)} dB），满足常规射频链路指标。",
+                    titleZh = "当前没有调参建议",
+                    explanationZh = "方向性系数 D₀ = ${"%.1f".format(m.directivityDbi)} dBi，" +
+                        "最高旁瓣 SLL = ${"%.1f".format(m.peakSidelobeDb)} dB。教学近似：VSWR = ${"%.2f".format(m.activeVswr)}，S11 = ${"%.1f".format(m.activeS11Db)} dB。",
                 )
             )
         }
@@ -223,80 +243,9 @@ object RfAdvisorEngine {
         }
     """.trimIndent()
 
-    fun exportElementsToJson(name: String, elements: List<AntennaElement>): String {
-        val escapedName = name.replace("\\", "\\\\").replace("\"", "\\\"")
-        val sb = StringBuilder()
-        sb.append("{\n")
-        sb.append("  \"name\": \"").append(escapedName).append("\",\n")
-        sb.append("  \"elements\": [\n")
-        elements.forEachIndexed { idx, el ->
-            val phaseDeg = el.phaseRad * (180.0 / kotlin.math.PI)
-            sb.append("    {")
-                .append("\"x\": ").append(String.format(Locale.US, "%.3f", el.xLambda)).append(", ")
-                .append("\"y\": ").append(String.format(Locale.US, "%.3f", el.yLambda)).append(", ")
-                .append("\"z\": ").append(String.format(Locale.US, "%.3f", el.zLambda)).append(", ")
-                .append("\"amp\": ").append(String.format(Locale.US, "%.3f", el.amplitude)).append(", ")
-                .append("\"phaseDeg\": ").append(String.format(Locale.US, "%.1f", phaseDeg))
-                .append("}")
-            if (idx < elements.lastIndex) sb.append(",")
-            sb.append("\n")
-        }
-        sb.append("  ]\n}")
-        return sb.toString()
-    }
+    fun exportElementsToJson(name: String, elements: List<AntennaElement>): String =
+        ArraySpec.encode(name, elements)
 
-    /**
-     * Pure Kotlin JSON parser for FieldLens Array Spec v1 (no Android org.json dependency).
-     */
-    fun parseCustomArrayJson(json: String): Result<Pair<String, List<AntennaElement>>> {
-        return runCatching {
-            val nameRegex = Regex("\"name\"\\s*:\\s*\"([^\"]{1,64})\"")
-            val name = nameRegex.find(json)?.groupValues?.get(1)?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: "Custom Array"
-
-            val arrayBlockRegex = Regex("\"elements\"\\s*:\\s*\\[(.*?)]", setOf(RegexOption.DOT_MATCHES_ALL))
-            val block = arrayBlockRegex.find(json)?.groupValues?.get(1)
-                ?: throw IllegalArgumentException("缺少 elements 数组字段")
-
-            val objRegex = Regex("\\{([^{}]+)}")
-            val numRegex = { key: String -> Regex("\"$key\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)") }
-            val rx = numRegex("x")
-            val ry = numRegex("y")
-            val rz = numRegex("z")
-            val ramp = numRegex("amp")
-            val rph = numRegex("phaseDeg")
-
-            val parsed = mutableListOf<AntennaElement>()
-            for (m in objRegex.findAll(block)) {
-                val body = m.groupValues[1]
-                val x = rx.find(body)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: throw IllegalArgumentException("振子缺少有效数值 x")
-                val y = ry.find(body)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
-                val z = rz.find(body)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: throw IllegalArgumentException("振子缺少有效数值 z")
-                val amp = ramp.find(body)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
-                val phaseDeg = rph.find(body)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
-
-                if (!x.isFinite() || !y.isFinite() || !z.isFinite() || !amp.isFinite() || !phaseDeg.isFinite()) {
-                    throw IllegalArgumentException("阵元参数包含非法数值")
-                }
-                if (amp < 0f || amp > 10f) {
-                    throw IllegalArgumentException("振子幅度 amp 超出范围 [0, 10]")
-                }
-                parsed.add(
-                    AntennaElement(
-                        xLambda = x.coerceIn(-10f, 10f),
-                        yLambda = y.coerceIn(-10f, 10f),
-                        zLambda = z.coerceIn(-10f, 10f),
-                        amplitude = amp,
-                        phaseRad = (phaseDeg * kotlin.math.PI / 180.0).toFloat(),
-                    )
-                )
-            }
-            if (parsed.isEmpty() || parsed.size > 128) {
-                throw IllegalArgumentException("阵元数量需在 1..128 之间，当前为 ${parsed.size}")
-            }
-            name to parsed
-        }
-    }
+    fun parseCustomArrayJson(json: String): Result<Pair<String, List<AntennaElement>>> =
+        runCatching { ArraySpec.decode(json) }
 }

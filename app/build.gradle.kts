@@ -12,8 +12,8 @@ android {
         applicationId = "com.bykite.fieldlens"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "2.0.0"
 
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters.add("arm64-v8a") }
@@ -54,6 +54,7 @@ dependencies {
     implementation(libs.androidx.annotation)
     implementation(libs.androidx.appcompat)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.gson)
 
     implementation(platform(libs.spatial.bom))
     implementation(libs.spatial.core)

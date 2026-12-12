@@ -1,68 +1,26 @@
 package com.bykite.fieldlens.spatial
 
-import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.bykite.fieldlens.FieldLensStore
-import com.bykite.fieldlens.VolumeCameraPreset
-import com.bykite.fieldlens.rfengine.AntennaElement
-import com.bykite.fieldlens.rfengine.ArrayPreset
-import com.bykite.fieldlens.rfengine.LobeMeshData
-import com.bykite.fieldlens.rfengine.RenderStyle
-import com.bykite.fieldlens.rfengine.RfPhysicsEngine
-import com.bykite.fieldlens.ui.FieldColors
-import com.pico.spatial.core.ecs.BoundingBox
-import com.pico.spatial.core.ecs.CollisionComponent
-import com.pico.spatial.core.ecs.DirectionalLightComponent
-import com.pico.spatial.core.ecs.Entity
-import com.pico.spatial.core.ecs.InteractableComponent
-import com.pico.spatial.core.ecs.ModelComponent
-import com.pico.spatial.core.ecs.ModelEntity
-import com.pico.spatial.core.ecs.PointLightComponent
-import com.pico.spatial.core.ecs.TransformComponent
-import com.pico.spatial.core.ecs.ViewCoordinateSpace
-import com.pico.spatial.core.ecs.resource.BlendingMode
-import com.pico.spatial.core.ecs.resource.MaterialCullingMode
-import com.pico.spatial.core.ecs.resource.MeshModel
-import com.pico.spatial.core.ecs.resource.MeshResource
-import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
-import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
-import com.pico.spatial.core.ecs.resource.PolygonFillMode
-import com.pico.spatial.core.ecs.resource.ShapeResource
-import com.pico.spatial.core.ecs.resource.TextureResource
-import com.pico.spatial.core.ecs.resource.UnlitMaterial
+import com.bykite.fieldlens.*
+import com.bykite.fieldlens.rfengine.*
+import com.bykite.fieldlens.ui.*
+import com.pico.spatial.core.ecs.*
+import com.pico.spatial.core.ecs.resource.*
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
-import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.windows.Toolbar
+import com.pico.spatial.ui.design.windows.ToolbarDefaults
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
 import com.pico.spatial.ui.foundation.geometry.Rotation3D
@@ -72,88 +30,277 @@ import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialScaleGesture
 import com.pico.spatial.ui.geometry.Offset3D
 import com.pico.spatial.ui.platform.containers.WindowContainerScope
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.max
-import kotlin.math.sqrt
+import kotlin.math.*
 
 private const val TAG = "FieldLens3D"
-private const val ATTACHMENT_LOBE_BADGE = "lobe_telemetry_badge"
-private const val DEFAULT_STAGE_SCALE = 0.84f
+private const val BADGE = "lobe_telemetry_badge"
+private const val STAGE_SCALE = 1.64f
+private fun uniform(v: Float) = Vector3(v, v, v)
 
 private class VolumeSceneHolder {
-    var rootEntity: Entity? = null
-    var lobeSolidEntity: ModelEntity? = null
-    var lobeWireEntity: ModelEntity? = null
-    var ringsGroup: Entity? = null
-    var beamVectorGroup: Entity? = null
-    var arrayGroup: Entity? = null
-    var substrateEntity: ModelEntity? = null
-    var dipoleRodEntity: ModelEntity? = null
-    var badgeEntity: Entity? = null
-    var keyLightEntity: Entity? = null
-    var rimLightEntity: Entity? = null
+    var root: Entity? = null
+    var badge: Entity? = null
+    private val entities = mutableListOf<Entity>()
+    private val meshes = mutableListOf<MeshResource>()
+    private val materials = mutableListOf<Material>()
+    private val textures = mutableListOf<TextureResource>()
+    private var collision: ShapeResource? = null
+    private var physics: PhysicsMaterialResource? = null
 
-    var lobeMesh: MeshResource? = null
-    var thermalTexture: TextureResource? = null
-    var solidMaterial: PhysicallyBasedMaterial? = null
-    var wireMaterial: UnlitMaterial? = null
+    private lateinit var fieldMesh: MeshResource
+    private lateinit var bounds: BoundingBox
+    private lateinit var solid: ModelEntity
+    private lateinit var wire: ModelEntity
+    private var grid: ModelEntity? = null
+    private var gridMesh: MeshResource? = null
+    private var gridUvs = emptyList<Vector2>()
+    private lateinit var indices: List<Int>
+    private lateinit var model: MeshModel
+    private lateinit var dial: ModelEntity
+    private lateinit var arrow: Entity
+    private lateinit var substrate: ModelEntity
+    private lateinit var dipole: ModelEntity
+    private lateinit var pad: MeshResource
+    private lateinit var copper: PhysicallyBasedMaterial
+    private val pads = mutableListOf<ModelEntity>()
+    private var lastMesh: LobeMeshData? = null
+    private var lastGrid: LobeMeshData? = null
+    private var lastElements = emptyList<AntennaElement>()
+    private var lastPreset: ArrayPreset? = null
+    private var lastStyle: RenderStyle? = null
+    var lastCamera = -1L
+    var rotated by mutableStateOf(false)
 
-    val ownedMeshes = mutableListOf<MeshResource>()
-    val ownedMaterials = mutableListOf<com.pico.spatial.core.ecs.resource.Material>()
-    val elementEntities = mutableListOf<Entity>()
-    var elementMesh: MeshResource? = null
-    var elementMaterial: PhysicallyBasedMaterial? = null
-    var substrateMesh: MeshResource? = null
-    var substrateMaterial: PhysicallyBasedMaterial? = null
+    private fun Entity.attach(child: Entity) {
+        addChild(child)
+        entities.add(child)
+    }
 
-    var collisionShape: ShapeResource? = null
-    var physicsMaterial: PhysicsMaterialResource? = null
+    private fun Entity.part(mesh: MeshResource, material: Material, at: TransformComponent = TransformComponent()) =
+        ModelEntity(mesh, material).also {
+            it.components.set(at)
+            attach(it)
+        }
 
-    var lastMeshRef: LobeMeshData? = null
-    var lastElementSignature: String = ""
-    var lastCameraRev: Long = -1L
+    private fun fieldModel(data: LobeMeshData): MeshModel {
+        if (!data.triangleIndices.contentEquals(lastMesh?.triangleIndices)) {
+            indices = data.triangleIndices.toList()
+        }
+        return MeshModel(positions = Vector3.fromFloatArray(data.positions), triangleIndices = indices,
+            normals = Vector3.fromFloatArray(data.normals), uv0 = Vector2.fromFloatArray(data.uvs))
+    }
+
+    fun create(result: SimulationResult, add: (Entity) -> Unit) {
+        val scene = Entity().apply {
+            components.set(TransformComponent(Vector3(0f, -.11f, 0f), EulerAngles(0f, 0f, 0f), uniform(STAGE_SCALE)))
+        }
+        root = scene
+        entities.add(scene)
+        val data = result.mesh
+        val r = data.maxRadiusMeters
+        bounds = BoundingBox(uniform(-r), uniform(r))
+        model = fieldModel(data)
+        fieldMesh = MeshResource.createWithMeshModel(model, bounds, "rf_lobe_mesh").apply {
+            toGlobal()
+            meshes.add(this)
+        }
+        lastMesh = data
+        val thermal = thermalTexture().also { textures.add(it) }
+        val ceramic = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            materials.add(this)
+            setBaseColor(Color4(.78f, .85f, .94f, 1f))
+            setBaseColorTexture(thermal)
+            setEmissiveColor(Color4(.19f, .19f, .19f, 1f))
+            setEmissiveTexture(thermal)
+            setRoughness(.4f)
+            setMetallic(.04f)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        solid = scene.part(fieldMesh, ceramic)
+        val lattice = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            materials.add(this)
+            setBaseColor(Color4(.035f, .56f, .83f, 1f))
+            setOpacity(.58f)
+            setPolygonFillMode(PolygonFillMode.LINE)
+            setCullingMode(MaterialCullingMode.NONE)
+            setDepthWrite(false)
+        }
+        wire = scene.part(fieldMesh, lattice)
+
+        val dialMaterial = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            materials.add(this)
+            setBaseColor(Color4(.055f, .33f, .46f, 1f))
+            setOpacity(.82f)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        val dialMesh = MeshResource.createWithMeshModel(referenceDial(r * .79f), bounds, "rf_local_dial")
+        meshes.add(dialMesh)
+        dial = scene.part(dialMesh, dialMaterial)
+
+        arrow = Entity().apply { components.set(TransformComponent()) }
+        scene.attach(arrow)
+        val pointer = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColor(Color4(.025f, .51f, .66f, 1f))
+        }
+        val shaft = MeshResource.createCylinder(.04f, .0032f).also { meshes.add(it) }
+        val tip = MeshResource.createCone(.021f, .009f).also { meshes.add(it) }
+        arrow.part(shaft, pointer, atHeight(r + .01f))
+        arrow.part(tip, pointer, atHeight(r + .039f))
+        orientArrow(data)
+
+        val pcb = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            materials.add(this)
+            setBaseColor(Color4(.105f, .22f, .30f, 1f))
+            setEmissiveColor(Color4(.025f, .065f, .085f, 1f))
+            setMetallic(.35f)
+            setRoughness(.52f)
+        }
+        val plate = MeshResource.createBox(Vector3(.2f, .006f, .2f), .002f).also { meshes.add(it) }
+        substrate = scene.part(plate, pcb, atHeight(-.003f))
+        copper = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColor(Color4(.94f, .54f, .22f, 1f))
+            setEmissiveColor(Color4(.17f, .073f, .015f, 1f))
+            setMetallic(.56f)
+            setRoughness(.36f)
+        }
+        val rod = MeshResource.createCylinder(.19f, .0055f).also { meshes.add(it) }
+        dipole = scene.part(rod, copper)
+        pad = MeshResource.createBox(uniform(.02f), .002f).apply { toGlobal(); meshes.add(this) }
+        ensureCapacity(64)
+        updateArray(result)
+
+        val key = Entity().apply {
+            components.set(TransformComponent(Vector3(.6f, .9f, .8f), EulerAngles(-45f, 32f, 0f), uniform(1f)))
+            components.set(DirectionalLightComponent(Color4(1f, .98f, .93f, 1f), 1.35f))
+        }
+        val rim = Entity().apply {
+            components.set(TransformComponent(Vector3(-.65f, .5f, -.65f), EulerAngles(0f, 0f, 0f), uniform(1f)))
+            components.set(PointLightComponent(Color4(.4f, .76f, 1f, 1f), 1.5f, 2.4f))
+        }
+        entities.add(key)
+        entities.add(rim)
+        add(key)
+        add(rim)
+        val shape = ShapeResource.createSphere(r).also { collision = it }
+        val material = PhysicsMaterialResource().also { physics = it }
+        scene.components.set(InteractableComponent())
+        scene.components.set(CollisionComponent(collisionShape = listOf(shape), physicsMaterial = material))
+        add(scene)
+    }
+
+    private fun atHeight(y: Float) =
+        TransformComponent(Vector3(0f, y, 0f), EulerAngles(0f, 0f, 0f), uniform(1f))
+
+    private fun orientArrow(data: LobeMeshData) {
+        val x = data.mainBeamDirX
+        val z = data.mainBeamDirZ
+        val horizontal = hypot(x, z)
+        val axis = if (horizontal > 1e-6f) RotationAxis3D(z / horizontal, 0f, -x / horizontal)
+            else RotationAxis3D(1f, 0f, 0f)
+        val angle = Math.toDegrees(atan2(horizontal, data.mainBeamDirY).toDouble()).toFloat()
+        arrow.components.get<TransformComponent>()?.quaternion =
+            Rotation3D(degree = angle, axis = axis, pivot = NormalizedPoint3D.Center).toQuaternion()
+    }
+
+    private fun ensureCapacity(count: Int) {
+        val scene = checkNotNull(root)
+        while (pads.size < count) pads.add(scene.part(pad, copper).apply { enabled = false })
+    }
+
+    private fun updateArray(result: SimulationResult) {
+        val preset = result.params.preset.takeIf { result.params.customElements == null }
+        val elements = result.elements
+        if (lastPreset == preset && sameElementLayout(lastElements, elements)) return
+        val single = preset == ArrayPreset.HALF_WAVE_DIPOLE
+        val yagi = preset == ArrayPreset.YAGI_4EL
+        dipole.enabled = single
+        substrate.enabled = !single && !yagi && preset != null
+        val fit = ArrayFootprint(elements)
+        substrate.components.get<TransformComponent>()?.setScaleVector(Vector3(fit.width / .2f, 1f, fit.depth / .2f))
+        ensureCapacity(elements.size)
+        for (i in 0 until max(lastElements.size, elements.size)) {
+            val entity = pads[i]
+            entity.enabled = !single && i < elements.size
+            if (single || i >= elements.size) continue
+            val e = elements[i]
+            val height = fit.height(e)
+            val side = if (yagi) .008f else fit.pad
+            entity.components.get<TransformComponent>()?.apply {
+                setPosition(Vector3(e.xLambda * fit.scale, e.yLambda * fit.scale + if (yagi) 0f else height / 2, e.zLambda * fit.scale))
+                setScaleVector(Vector3(side / .02f, if (yagi) 5f else height / .02f, side / .02f))
+            }
+        }
+        lastPreset = preset
+        lastElements = elements
+    }
+
+    private fun updateGrid(data: LobeMeshData) {
+        if (data === lastGrid) return
+        if (data.columns != lastGrid?.columns || data.vertexCount != lastGrid?.vertexCount) {
+            gridUvs = angularUvs(data)
+        }
+        // Share current positions/normals. No extra mesh upload during normal surface sweeps.
+        val overlay = MeshModel(positions = model.positions, triangleIndices = indices, normals = model.normals, uv0 = gridUvs)
+        val existing = gridMesh
+        if (existing == null) {
+            val mesh = MeshResource.createWithMeshModel(overlay, bounds, "rf_graticule").also { meshes.add(it) }
+            val texture = graticuleTexture().also { textures.add(it) }
+            val ink = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                materials.add(this)
+                setBaseColor(Color4(1f, 1f, 1f, 1f))
+                setBaseColorTexture(texture)
+                setOpacity(.62f)
+                setCullingMode(MaterialCullingMode.NONE)
+                setDepthWrite(false)
+            }
+            grid = checkNotNull(root).part(mesh, ink, TransformComponent(uniform(0f), EulerAngles(0f, 0f, 0f), uniform(1.003f)))
+            gridMesh = mesh
+        } else {
+            check(existing.replaceWithMeshModel(overlay, bounds)) { "Grid upload failed" }
+        }
+        lastGrid = data
+    }
+
+    fun update(state: FieldLensUiState) {
+        val data = state.result.mesh
+        if (lastMesh !== data) {
+            model = fieldModel(data)
+            check(fieldMesh.replaceWithMeshModel(model, bounds)) { "Surface upload failed" }
+            orientArrow(data)
+            updateArray(state.result)
+            lastMesh = data
+        }
+        val style = state.params.renderStyle
+        if (style == RenderStyle.SOLID_WIRE) updateGrid(data)
+        if (lastStyle != style) {
+            solid.components.get<ModelComponent>()?.isVisible = style != RenderStyle.WIREFRAME
+            wire.components.get<ModelComponent>()?.isVisible = style == RenderStyle.WIREFRAME
+            grid?.components?.get(ModelComponent::class.java)?.isVisible = style == RenderStyle.SOLID_WIRE
+            lastStyle = style
+        }
+        dial.enabled = state.showCutRings
+        arrow.enabled = lastPreset != ArrayPreset.HALF_WAVE_DIPOLE
+        badge?.enabled = state.showFloatingBadge
+    }
 
     fun disposeAll() {
-        try {
-            elementEntities.forEach { e ->
-                e.removeFromParent()
-                if (e.valid) e.destroy()
-            }
-            elementEntities.clear()
-            listOf(
-                lobeSolidEntity,
-                lobeWireEntity,
-                ringsGroup,
-                beamVectorGroup,
-                substrateEntity,
-                dipoleRodEntity,
-                arrayGroup,
-                keyLightEntity,
-                rimLightEntity,
-                rootEntity,
-            ).forEach { e ->
-                e?.removeFromParent()
-                if (e?.valid == true) e.destroy()
-            }
-            badgeEntity?.removeFromParent()
-            lobeMesh?.takeIf { it.valid }?.close()
-            elementMesh?.takeIf { it.valid }?.close()
-            substrateMesh?.takeIf { it.valid }?.close()
-            ownedMeshes.forEach { m -> if (m.valid) m.close() }
-            ownedMeshes.clear()
-            thermalTexture?.takeIf { it.valid }?.close()
-            solidMaterial?.takeIf { it.valid }?.close()
-            wireMaterial?.takeIf { it.valid }?.close()
-            elementMaterial?.takeIf { it.valid }?.close()
-            substrateMaterial?.takeIf { it.valid }?.close()
-            ownedMaterials.forEach { m -> if (m.valid) m.close() }
-            ownedMaterials.clear()
-            collisionShape?.takeIf { it.valid }?.close()
-            physicsMaterial?.takeIf { it.valid }?.close()
-        } catch (t: Throwable) {
-            Log.e(TAG, "Error during VolumeSceneHolder.disposeAll: ${t.message}")
+        fun release(action: () -> Unit) {
+            try { action() } catch (e: Exception) { Log.e(TAG, "Error during VolumeSceneHolder.disposeAll", e) }
         }
+        release { badge?.removeFromParent() }
+        root = null
+        for (e in entities.asReversed()) release {
+            if (e.valid) { e.removeFromParent(); e.destroy() }
+        }
+        for (m in meshes) release { if (m.valid) m.close() }
+        for (m in materials) release { if (m.valid) m.close() }
+        for (t in textures) release { if (t.valid) t.close() }
+        release { collision?.takeIf { it.valid }?.close() }
+        release { physics?.takeIf { it.valid }?.close() }
     }
 }
 
@@ -162,634 +309,165 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
     val state by FieldLensStore.uiState.collectAsState()
     val context = LocalContext.current
     val holder = remember { VolumeSceneHolder() }
-
-    var scale by remember { mutableFloatStateOf(1.0f) }
-    var shouldUpdateScale by remember { mutableStateOf(false) }
-    var dragAmount by remember { mutableStateOf(Offset3D.Zero) }
-    var hasDragDelta by remember { mutableStateOf(false) }
-    var isScaleGestureActive by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        Log.e(TAG, "RfVolumeStage mounted (Form.Volumetric)")
+    var scale by remember { mutableFloatStateOf(1f) }
+    val preset = state.params.preset.takeIf { state.params.customElements == null }
+    // A rotated lobe can point straight through the near face of the volume.
+    val fullSphere = holder.rotated || state.cameraPreset == VolumeCameraPreset.TOP_DOWN ||
+        (preset != ArrayPreset.PA_4X4_5G8 && preset != ArrayPreset.PA_8X8_28G)
+    var scaleChanged by remember(preset, fullSphere, holder.rotated) { mutableStateOf(true) }
+    var drag by remember { mutableStateOf(Offset3D.Zero) }
+    var scaling by remember { mutableStateOf(false) }
+    DisposableEffect(holder) {
         onDispose {
             Log.e(TAG, "RfVolumeStage disposing ECS resources")
             holder.disposeAll()
         }
     }
-
-    Box(modifier = modifier) {
+    Box(modifier) {
         SpatialView(
-            modifier = Modifier
-                .pointerInput(Unit) {
-                    if (!isScaleGestureActive) {
-                        detectSpatialDragGesture(
-                            targetedToEntity = holder.rootEntity?.let { TargetEntity.hit(it) },
-                            context = context,
-                            onDragEnd = {
-                                dragAmount = Offset3D.Zero
-                                hasDragDelta = false
-                            },
-                            onDrag = { dragValue ->
-                                dragAmount = dragValue.dragAmount
-                                hasDragDelta = true
-                            },
-                        )
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectSpatialScaleGesture(
-                        targetedToEntity = holder.rootEntity?.let { TargetEntity.hit(it) },
-                        context = context,
-                        onScaleStart = { isScaleGestureActive = true },
-                        onScaleEnd = { isScaleGestureActive = false },
-                        onScale = { scaleValue ->
-                            val next = (scale * scaleValue.scaleValue).coerceIn(0.55f, 1.85f)
-                            scale = next
-                            shouldUpdateScale = true
-                        },
-                    )
-                },
+            modifier = Modifier.pointerInput(Unit) {
+                detectSpatialDragGesture(
+                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) },
+                    context = context, onDragEnd = {},
+                    onDrag = { if (!scaling) drag += it.dragAmount },
+                )
+            }.pointerInput(Unit) {
+                detectSpatialScaleGesture(
+                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) },
+                    context = context,
+                    onScaleStart = { scaling = true; drag = Offset3D.Zero },
+                    onScaleEnd = { scaling = false },
+                    onScale = {
+                        scale = (scale * it.scaleValue).coerceIn(.50f, 1.65f)
+                        scaleChanged = true
+                    },
+                )
+            },
             initial = { content, attachments ->
                 try {
-                    val root = Entity().apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, -0.02f, 0f),
-                                EulerAngles(
-                                    state.cameraPreset.pitchDeg,
-                                    state.cameraPreset.yawDeg,
-                                    0f,
-                                ),
-                                Vector3(DEFAULT_STAGE_SCALE, DEFAULT_STAGE_SCALE, DEFAULT_STAGE_SCALE),
-                            )
-                        )
-                    }
-
-                    // 1. Thermal 1D Plasma/Inferno gradient texture bound to lobe UV.u
-                    val bitmap = createThermalGradientBitmap()
-                    val thermalTex = TextureResource.create(bitmap)
-                    bitmap.recycle()
-                    holder.thermalTexture = thermalTex
-
-                    // 2. Build initial 3D Radiation Lobe Mesh
-                    val initialMeshData = state.result.mesh
-                    val meshModel = buildMeshModel(initialMeshData)
-                    val bounds = buildLobeBounds(initialMeshData.maxRadiusMeters)
-                    val lobeMesh = MeshResource.createWithMeshModel(meshModel, bounds, "rf_lobe_mesh")
-                    holder.lobeMesh = lobeMesh
-                    holder.lastMeshRef = initialMeshData
-
-                    // Luminous physically-based thermal surface
-                    val solidMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-                        setBaseColor(Color4(1f, 1f, 1f, 1f))
-                        setBaseColorTexture(thermalTex)
-                        setEmissiveColor(Color4(0.75f, 0.75f, 0.75f, 1f))
-                        setEmissiveTexture(thermalTex)
-                        setRoughness(0.24f)
-                        setMetallic(0.10f)
-                        setCullingMode(MaterialCullingMode.NONE)
-                    }
-                    holder.solidMaterial = solidMat
-
-                    // Holographic cyan wireframe overlay
-                    val wireMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-                        setBaseColor(Color4(0.28f, 0.90f, 1.0f, 0.55f))
-                        setOpacity(0.55f)
-                        setPolygonFillMode(PolygonFillMode.LINE)
-                        setCullingMode(MaterialCullingMode.NONE)
-                    }
-                    holder.wireMaterial = wireMat
-
-                    val solidEntity = ModelEntity(lobeMesh, solidMat).apply {
-                        components.set(TransformComponent())
-                    }
-                    val wireEntity = ModelEntity(lobeMesh, wireMat).apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, 0f, 0f),
-                                EulerAngles(0f, 0f, 0f),
-                                Vector3(1.004f, 1.004f, 1.004f),
-                            )
-                        )
-                    }
-                    root.addChild(solidEntity)
-                    root.addChild(wireEntity)
-                    holder.lobeSolidEntity = solidEntity
-                    holder.lobeWireEntity = wireEntity
-
-                    // 3. Coordinate Reference Rings (Azimuth XZ ring + E-plane XY ring)
-                    // Note: PICO Spatial SDK createTorus(outerRingRadius, innerRingRadius)
-                    val ringsGroup = Entity().apply {
-                        components.set(TransformComponent())
-                    }
-                    val ringRadius = initialMeshData.maxRadiusMeters * 1.03f
-                    val ringHalfTube = 0.0038f
-                    val ringMesh = MeshResource.createTorus(
-                        outerRingRadius = ringRadius + ringHalfTube,
-                        innerRingRadius = ringRadius - ringHalfTube,
-                    )
-                    holder.ownedMeshes.add(ringMesh)
-
-                    val azRingMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-                        setBaseColor(Color4(0.22f, 0.74f, 0.97f, 0.80f))
-                        setOpacity(0.80f)
-                        setCullingMode(MaterialCullingMode.NONE)
-                    }
-                    val elRingMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-                        setBaseColor(Color4(0.96f, 0.62f, 0.04f, 0.68f))
-                        setOpacity(0.68f)
-                        setCullingMode(MaterialCullingMode.NONE)
-                    }
-                    holder.ownedMaterials.add(azRingMat)
-                    holder.ownedMaterials.add(elRingMat)
-
-                    val azRing = ModelEntity(ringMesh, azRingMat).apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, 0f, 0f),
-                                EulerAngles(90f, 0f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                    }
-                    val elRing = ModelEntity(ringMesh, elRingMat).apply {
-                        components.set(TransformComponent())
-                    }
-                    ringsGroup.addChild(azRing)
-                    ringsGroup.addChild(elRing)
-                    root.addChild(ringsGroup)
-                    holder.ringsGroup = ringsGroup
-
-                    // 4. Dynamic 3D Beam-Steering Laser Vector (points along +Y in local space)
-                    // Note: PICO Spatial SDK createCylinder(height, radius) & createCone(height, radius)
-                    val beamGroup = Entity().apply {
-                        components.set(TransformComponent())
-                    }
-                    val shaftLen = initialMeshData.maxRadiusMeters * 1.12f
-                    val shaftMesh = MeshResource.createCylinder(shaftLen, 0.0044f)
-                    val coneMesh = MeshResource.createCone(0.036f, 0.015f)
-                    val beamMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
-                        setBaseColor(Color4(0.98f, 0.24f, 0.58f, 0.96f))
-                        setOpacity(0.96f)
-                    }
-                    holder.ownedMeshes.add(shaftMesh)
-                    holder.ownedMeshes.add(coneMesh)
-                    holder.ownedMaterials.add(beamMat)
-
-                    val shaftEnt = ModelEntity(shaftMesh, beamMat).apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, shaftLen * 0.5f, 0f),
-                                EulerAngles(0f, 0f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                    }
-                    val tipEnt = ModelEntity(coneMesh, beamMat).apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, shaftLen + 0.018f, 0f),
-                                EulerAngles(0f, 0f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                    }
-                    beamGroup.addChild(shaftEnt)
-                    beamGroup.addChild(tipEnt)
-                    orientBeamVector(beamGroup, initialMeshData)
-                    root.addChild(beamGroup)
-                    holder.beamVectorGroup = beamGroup
-
-                    // 5. Physical Antenna Array Baseplate + Element Primitives
-                    val arrayGroup = Entity().apply {
-                        components.set(TransformComponent())
-                    }
-                    val substrateMesh = MeshResource.createBox(Vector3(0.18f, 0.008f, 0.18f), 0.002f)
-                    val substrateMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-                        setBaseColor(Color4(0.08f, 0.14f, 0.24f, 1f))
-                        setMetallic(0.72f)
-                        setRoughness(0.32f)
-                    }
-                    val elemMesh = MeshResource.createBox(Vector3(0.014f, 0.006f, 0.014f), 0.0015f).apply {
-                        toGlobal()
-                    }
-                    val elemMat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-                        toGlobal()
-                        setBaseColor(Color4(0.96f, 0.72f, 0.22f, 1f))
-                        setEmissiveColor(Color4(0.42f, 0.28f, 0.06f, 1f))
-                        setMetallic(0.88f)
-                        setRoughness(0.22f)
-                    }
-                    holder.substrateMesh = substrateMesh
-                    holder.substrateMaterial = substrateMat
-                    holder.elementMesh = elemMesh
-                    holder.elementMaterial = elemMat
-
-                    val substrateEnt = ModelEntity(substrateMesh, substrateMat).apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0f, -0.012f, 0f),
-                                EulerAngles(0f, 0f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                    }
-                    val dipoleRodMesh = MeshResource.createCylinder(0.16f, 0.0055f)
-                    holder.ownedMeshes.add(dipoleRodMesh)
-                    val dipoleRodEnt = ModelEntity(dipoleRodMesh, elemMat).apply {
-                        components.set(TransformComponent())
-                        enabled = false
-                    }
-                    arrayGroup.addChild(substrateEnt)
-                    arrayGroup.addChild(dipoleRodEnt)
-                    // Pre-allocate reusable pool of 64 antenna element entities (zero ECS destroy/create churn)
-                    for (i in 0 until 64) {
-                        val pooledEnt = ModelEntity(elemMesh, elemMat).apply {
-                            components.set(TransformComponent())
-                            enabled = false
+                    holder.create(state.result) { content.addEntity(it) }
+                    holder.badge = attachments.entity(BADGE)?.apply {
+                        components.get<TransformComponent>()?.apply {
+                            setPosition(Vector3(0f, .495f, .49f))
+                            setScaleVector(uniform(1.48f))
                         }
-                        arrayGroup.addChild(pooledEnt)
-                        holder.elementEntities.add(pooledEnt)
-                    }
-                    root.addChild(arrayGroup)
-                    holder.substrateEntity = substrateEnt
-                    holder.dipoleRodEntity = dipoleRodEnt
-                    holder.arrayGroup = arrayGroup
-                    rebuildAntennaElements(holder, state.result.elements)
-
-                    // 6. Scene Lighting (Key + Cool Rim) for crisp 3D depth shading
-                    val keyLight = Entity().apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(0.6f, 0.9f, 0.8f),
-                                EulerAngles(-42f, 35f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                        components.set(DirectionalLightComponent(Color4(1f, 0.98f, 0.96f, 1f), 1.6f))
-                    }
-                    val rimLight = Entity().apply {
-                        components.set(
-                            TransformComponent(
-                                Vector3(-0.7f, 0.4f, -0.6f),
-                                EulerAngles(0f, 0f, 0f),
-                                Vector3(1f, 1f, 1f),
-                            )
-                        )
-                        components.set(PointLightComponent(Color4(0.35f, 0.78f, 1f, 1f), 1.2f, 2.5f))
-                    }
-                    content.addEntity(keyLight)
-                    content.addEntity(rimLight)
-                    holder.keyLightEntity = keyLight
-                    holder.rimLightEntity = rimLight
-
-                    // 7. Interactable sphere collision for direct 3D spatial drag/scale
-                    val sphereShape = ShapeResource.createSphere(initialMeshData.maxRadiusMeters * 0.95f)
-                    val physMat = PhysicsMaterialResource()
-                    holder.collisionShape = sphereShape
-                    holder.physicsMaterial = physMat
-                    root.components.set(InteractableComponent())
-                    root.components.set(
-                        CollisionComponent(
-                            collisionShape = listOf(sphereShape),
-                            physicsMaterial = physMat,
-                        )
-                    )
-
-                    content.addEntity(root)
-                    holder.rootEntity = root
-
-                    // 8. Floating 3D Telemetry Badge attached cleanly inside the top of the volume
-                    holder.badgeEntity = attachments.entity(ATTACHMENT_LOBE_BADGE)?.apply {
-                        components.get<TransformComponent>()?.setPosition(Vector3(0f, 0.34f, 0.04f))
                         content.addEntity(this)
-                        enabled = state.showFloatingBadge
                     }
-
-                    applyRenderStyle(holder, state.params.renderStyle)
-                    Log.e(
-                        TAG,
-                        "3D Volumetric RF stage initialized: verts=${initialMeshData.vertexCount}, " +
-                            "tris=${initialMeshData.triangleCount}, elements=${state.result.elements.size}"
-                    )
-                } catch (t: Throwable) {
-                    Log.e(TAG, "FATAL initializing RfVolumeStage: ${t.stackTraceToString()}")
+                    holder.update(state)
+                    Log.e(TAG, "3D Volumetric RF stage initialized: verts=${state.result.mesh.vertexCount}, elements=${state.result.elements.size}")
+                } catch (e: Exception) {
+                    Log.e(TAG, "FATAL initializing RfVolumeStage", e)
+                    holder.disposeAll()
                 }
             },
             update = { content, _ ->
                 try {
-                    val root = holder.rootEntity ?: return@SpatialView
-                    val meshData = state.result.mesh
-
-                    // Update 3D Radiation Lobe mesh in-place on parameter change
-                    if (holder.lastMeshRef !== meshData) {
-                        val lobeMesh = holder.lobeMesh
-                        if (lobeMesh != null && lobeMesh.valid) {
-                            val newModel = buildMeshModel(meshData)
-                            val bounds = buildLobeBounds(meshData.maxRadiusMeters)
-                            lobeMesh.replaceWithMeshModel(newModel, bounds)
-                            holder.lastMeshRef = meshData
-                        }
-                        holder.beamVectorGroup?.let { orientBeamVector(it, meshData) }
+                    val tx = holder.root?.components?.get(TransformComponent::class.java) ?: return@SpatialView
+                    holder.update(state)
+                    if (holder.lastCamera != state.cameraPresetRevision) {
+                        holder.lastCamera = state.cameraPresetRevision
+                        holder.rotated = false
+                        tx.setEulerAngles(EulerAngles(state.cameraPreset.pitchDeg, state.cameraPreset.yawDeg, 0f))
+                        drag = Offset3D.Zero
+                        scale = 1f
+                        scaleChanged = true
                     }
-
-                    // Rebuild physical antenna element positions only when topology changes
-                    rebuildAntennaElements(holder, state.result.elements)
-                    val isWireDipole = state.params.customElements == null &&
-                        state.params.preset == ArrayPreset.HALF_WAVE_DIPOLE
-                    val isYagi = state.params.customElements == null &&
-                        state.params.preset == ArrayPreset.YAGI_4EL
-                    holder.substrateEntity?.enabled = !isWireDipole && !isYagi
-                    holder.dipoleRodEntity?.enabled = isWireDipole
-
-                    // Apply render style & visibility toggles
-                    applyRenderStyle(holder, state.params.renderStyle)
-                    holder.ringsGroup?.enabled = state.showCutRings
-                    holder.beamVectorGroup?.enabled = state.showBeamVector && !isWireDipole
-                    holder.badgeEntity?.enabled = state.showFloatingBadge
-
-                    val rootTx = root.components[TransformComponent::class.java]
-                    if (rootTx != null) {
-                        // Apply explicit camera preset reset when button clicked
-                        if (holder.lastCameraRev != state.cameraPresetRevision) {
-                            holder.lastCameraRev = state.cameraPresetRevision
-                            rootTx.setEulerAngles(
-                                EulerAngles(
-                                    state.cameraPreset.pitchDeg,
-                                    state.cameraPreset.yawDeg,
-                                    0f,
-                                )
-                            )
-                            scale = 1.0f
-                            rootTx.setScaleVector(
-                                Vector3(DEFAULT_STAGE_SCALE, DEFAULT_STAGE_SCALE, DEFAULT_STAGE_SCALE)
-                            )
-                        }
-
-                        // Apply interactive 3D spatial drag rotation
-                        if (hasDragDelta) {
-                            val d = Vector3(dragAmount.x, dragAmount.y, dragAmount.z)
-                            if (d.length() > 1e-4f) {
-                                val axis = d.normalize()
-                                val rot = Rotation3D(
-                                    degree = (d.length() * 95f).coerceAtMost(18f),
-                                    axis = RotationAxis3D(-axis.y, axis.x, axis.z),
-                                    pivot = NormalizedPoint3D.Center,
-                                ).toQuaternion()
-                                val localRot = content.convertRotation(
-                                    rotation = rot,
-                                    from = ViewCoordinateSpace.Global,
-                                    to = content.localSpatialCoordinateSpace,
-                                )
-                                rootTx.quaternion = localRot * rootTx.quaternion
-                            }
-                            hasDragDelta = false
-                        }
-
-                        if (shouldUpdateScale) {
-                            val s = scale * DEFAULT_STAGE_SCALE
-                            rootTx.setScaleVector(Vector3(s, s, s))
-                            shouldUpdateScale = false
+                    if (drag != Offset3D.Zero) {
+                        val d = Vector3(drag.x, drag.y, drag.z)
+                        drag = Offset3D.Zero
+                        val length = hypot(d.x, d.y)
+                        if (length > 1e-4f) {
+                            val rot = Rotation3D(
+                                degree = (length * 95f).coerceAtMost(12f),
+                                axis = RotationAxis3D(-d.y / length, d.x / length, 0f),
+                                pivot = NormalizedPoint3D.Center,
+                            ).toQuaternion()
+                            tx.quaternion = content.convertRotation(rotation = rot, from = ViewCoordinateSpace.Global,
+                                to = content.localSpatialCoordinateSpace) * tx.quaternion
+                            holder.rotated = true
                         }
                     }
-                } catch (t: Throwable) {
-                    Log.e(TAG, "Error updating RfVolumeStage: ${t.message}")
+                    if (scaleChanged) {
+                        val size = when {
+                            preset == ArrayPreset.HALF_WAVE_DIPOLE -> 1.36f
+                            fullSphere -> 1.23f
+                            else -> STAGE_SCALE
+                        }
+                        // Leave room for the Yagi's end-fire pointer on the +X side.
+                        val origin = when {
+                            preset == ArrayPreset.YAGI_4EL && !holder.rotated && state.cameraPreset != VolumeCameraPreset.SIDE ->
+                                Vector3(-.08f, 0f, 0f)
+                            fullSphere -> uniform(0f)
+                            else -> Vector3(0f, -.125f, -.045f)
+                        }
+                        tx.setPosition(origin)
+                        tx.setScaleVector(uniform(scale * size))
+                        scaleChanged = false
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error updating RfVolumeStage", e)
                 }
             },
-            attachments = {
-                AttachmentPanel(id = ATTACHMENT_LOBE_BADGE) {
-                    val m = state.result.metrics
-                    val statusColor = if (m.hasGratingLobe) FieldColors.CoralAlert else FieldColors.CyanPrimary
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xE00B1220))
-                            .border(1.5.dp, statusColor, RoundedCornerShape(24.dp))
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = state.params.customName ?: state.params.preset.shortTitle,
-                            color = FieldColors.TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "D₀ ${"%.1f".format(m.directivityDbi)} dBi",
-                            color = FieldColors.CyanPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "HPBW ${"%.1f".format(m.hpbwEPlaneDeg)}°",
-                            color = FieldColors.AmberAccent,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (m.hasGratingLobe) "⚠ 栅瓣溢出" else "SLL ${"%.1f".format(m.peakSidelobeDb)} dB",
-                            color = if (m.hasGratingLobe) FieldColors.CoralAlert else FieldColors.EmeraldOk,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            },
+            attachments = { AttachmentPanel(id = BADGE) { Telemetry(state) } },
         )
-
-        // Floating Spatial Capsule Toolbar directly under the 3D Volume
-        Toolbar(cornerSize = 44.dp) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                VolumeToolbarChip(
-                    label = if (state.autoSweepEnabled) "停止扫描" else "自动扫描",
-                    active = state.autoSweepEnabled,
-                    onClick = { FieldLensStore.toggleAutoSweep() },
-                )
-                VolumeToolbarChip(
-                    label = state.params.renderStyle.titleZh,
-                    active = state.params.renderStyle != RenderStyle.SOLID_GLOW,
-                    onClick = { FieldLensStore.cycleRenderStyle() },
-                )
-                VolumeToolbarChip(
-                    label = "参考环",
-                    active = state.showCutRings,
-                    onClick = { FieldLensStore.toggleCutRings() },
-                )
-                VolumeToolbarChip(
-                    label = "E面",
-                    active = state.cameraPreset == VolumeCameraPreset.E_PLANE,
-                    onClick = { FieldLensStore.setCameraPreset(VolumeCameraPreset.E_PLANE) },
-                )
-                VolumeToolbarChip(
-                    label = "H面",
-                    active = state.cameraPreset == VolumeCameraPreset.H_PLANE,
-                    onClick = { FieldLensStore.setCameraPreset(VolumeCameraPreset.H_PLANE) },
-                )
-                VolumeToolbarChip(
-                    label = "重置视角",
-                    active = false,
-                    onClick = { FieldLensStore.setCameraPreset(VolumeCameraPreset.ISO) },
-                )
+        Toolbar(contentConfiguration = ToolbarDefaults.contentConfiguration(
+            enableMaterial = false, backgroundColor = Ink.panel, cornerSize = 18.dp,
+            contentPadding = PaddingValues(12.dp),
+        )) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = gap) {
+                Row(horizontalArrangement = tight, verticalAlignment = Alignment.CenterVertically) {
+                    RenderStyle.entries.forEach { style ->
+                        Key(style.titleZh, active = state.params.renderStyle == style) { FieldLensStore.setRenderStyle(style) }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    VolumeCameraPreset.entries.forEach { view ->
+                        Key(if (view == VolumeCameraPreset.ISO) "复位" else view.titleZh,
+                            active = !holder.rotated && state.cameraPreset == view) { FieldLensStore.setCameraPreset(view) }
+                    }
+                    Key("坐标环", active = state.showCutRings) { FieldLensStore.toggleCutRings() }
+                    Key("读数", active = state.showFloatingBadge) { FieldLensStore.toggleFloatingBadge() }
+                }
+                Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+                    val db = state.params.scaleMode == ScaleMode.LOG_DB
+                    Key(if (db) "对数 dB" else "线性场强") {
+                        FieldLensStore.setScaleMode(if (db) ScaleMode.LINEAR_POWER else ScaleMode.LOG_DB)
+                    }
+                    Label(if (db) "-${state.params.dynamicRangeDb.fmt(0)}" else "0", Ink.soft, Type.small, mono = true)
+                    val ramp = remember { Brush.horizontalGradient(spectrum) }
+                    Spacer(Modifier.width(180.dp).height(12.dp).background(ramp))
+                    Label(if (db) "0 dB" else "1.0", Ink.white, Type.small, mono = true)
+                    Spacer(Modifier.width(8.dp))
+                    WindowKey(Instrument.CONTROLS)
+                    WindowKey(Instrument.ANALYZER)
+                    WindowKey(Instrument.LAB)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun VolumeToolbarChip(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (active) FieldColors.CyanPrimary.copy(alpha = 0.28f) else FieldColors.ChipIdleBg
-    val border = if (active) FieldColors.CyanPrimary else FieldColors.BorderHairline
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(20.dp))
-            .semantics { contentDescription = label }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (active) FieldColors.TextPrimary else FieldColors.TextSecondary,
-            fontSize = 14.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-        )
-    }
-}
-
-private fun applyRenderStyle(holder: VolumeSceneHolder, style: RenderStyle) {
-    val solidComp = holder.lobeSolidEntity?.components?.get(ModelComponent::class.java)
-    val wireComp = holder.lobeWireEntity?.components?.get(ModelComponent::class.java)
-    when (style) {
-        RenderStyle.SOLID_GLOW -> {
-            solidComp?.isVisible = true
-            wireComp?.isVisible = false
-        }
-        RenderStyle.SOLID_WIRE -> {
-            solidComp?.isVisible = true
-            wireComp?.isVisible = true
-        }
-        RenderStyle.WIREFRAME -> {
-            solidComp?.isVisible = false
-            wireComp?.isVisible = true
+private fun Telemetry(state: FieldLensUiState) {
+    val result = state.result
+    val m = result.metrics
+    val mesh = result.mesh
+    val peak = remember(mesh) {
+        val theta = Math.toDegrees(acos(mesh.mainBeamDirY.coerceIn(-1f, 1f)).toDouble()).roundToInt()
+        val phi = Math.toDegrees(atan2(mesh.mainBeamDirZ, mesh.mainBeamDirX).toDouble()).roundToInt()
+        when {
+            result.params.customElements == null && result.params.preset == ArrayPreset.HALF_WAVE_DIPOLE -> "水平全向"
+            theta == 0 || theta == 180 -> "峰值 θ $theta°"
+            else -> "峰值 θ $theta°   φ $phi°"
         }
     }
-}
-
-private fun buildMeshModel(data: LobeMeshData): MeshModel {
-    val positions = Vector3.fromFloatArray(data.positions)
-    val normals = Vector3.fromFloatArray(data.normals)
-    val uv0 = Vector2.fromFloatArray(data.uvs)
-    val indices = data.triangleIndices.toList()
-    return MeshModel(
-        positions = positions,
-        triangleIndices = indices,
-        normals = normals,
-        uv0 = uv0,
-    )
-}
-
-private fun buildLobeBounds(maxRadius: Float): BoundingBox {
-    val r = max(maxRadius, 0.1f)
-    return BoundingBox(
-        Vector3(-r, -r, -r),
-        Vector3(r, r, r),
-    )
-}
-
-private fun orientBeamVector(beamGroup: Entity, mesh: LobeMeshData) {
-    val dx = mesh.mainBeamDirX
-    val dy = mesh.mainBeamDirY
-    val dz = mesh.mainBeamDirZ
-    val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-5f)
-    val nx = dx / len
-    val ny = dy / len
-    val nz = dz / len
-
-    // Compute pitch/yaw aligning local +Y axis to (nx, ny, nz)
-    val horiz = sqrt(nx * nx + nz * nz)
-    val thetaDeg = (atan2(horiz.toDouble(), ny.toDouble()) * 180.0 / PI).toFloat()
-    val phiDeg = (atan2(nx.toDouble(), nz.toDouble()) * 180.0 / PI).toFloat()
-    beamGroup.components[TransformComponent::class.java]?.setEulerAngles(
-        EulerAngles(thetaDeg, phiDeg, 0f)
-    )
-}
-
-private fun rebuildAntennaElements(holder: VolumeSceneHolder, elements: List<AntennaElement>) {
-    val sig = buildString {
-        append(elements.size)
-        elements.forEach { e ->
-            append('|')
-            append((e.xLambda * 100).toInt())
-            append(',')
-            append((e.yLambda * 100).toInt())
-            append(',')
-            append((e.zLambda * 100).toInt())
+    Row(Modifier.background(Ink.panel, wellShape).padding(16.dp, 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label("三维辐射场", Ink.cyan, Type.section, strong = true)
+        Label(peak, Ink.white, Type.section, mono = true)
+        Label("D₀ ${m.directivityDbi.fmt()} dBi", Ink.soft, Type.section, mono = true)
+        if (m.hasGratingLobe) Label("出现栅瓣", Ink.fault, Type.body, strong = true)
+        else if (state.reference != null && !state.params.isDipole) {
+            Label("ΔSLL ${(m.peakSidelobeDb - state.reference.metrics.peakSidelobeDb).delta()} dB", Ink.cyan, Type.body, mono = true)
         }
     }
-    if (sig == holder.lastElementSignature) return
-    holder.lastElementSignature = sig
-
-    val pool = holder.elementEntities
-    if (pool.isEmpty()) return
-
-    // Fit array span neatly inside a 0.16m physical platform at origin
-    var maxSpan = 0.5f
-    for (el in elements) {
-        maxSpan = max(maxSpan, kotlin.math.abs(el.xLambda))
-        maxSpan = max(maxSpan, kotlin.math.abs(el.yLambda))
-        maxSpan = max(maxSpan, kotlin.math.abs(el.zLambda))
-    }
-    val scaleFactor = (0.075f / maxSpan).coerceAtMost(0.055f)
-    val elemScale = if (elements.size > 24) 0.58f else 1.0f
-
-    val activeCount = elements.size.coerceAtMost(pool.size)
-    for (i in pool.indices) {
-        val ent = pool[i]
-        if (i < activeCount) {
-            val el = elements[i]
-            val ampScale = (0.45f + 0.75f * el.amplitude.coerceIn(0f, 1f)) * elemScale
-            ent.components[TransformComponent::class.java]?.apply {
-                setPosition(
-                    Vector3(
-                        el.xLambda * scaleFactor,
-                        el.yLambda * scaleFactor,
-                        el.zLambda * scaleFactor,
-                    )
-                )
-                setScaleVector(Vector3(elemScale, ampScale, elemScale))
-            }
-            ent.enabled = true
-        } else {
-            ent.enabled = false
-        }
-    }
-}
-
-private fun createThermalGradientBitmap(): Bitmap {
-    val width = 256
-    val height = 4
-    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    for (x in 0 until width) {
-        val t = x / (width - 1f)
-        val rgba = RfPhysicsEngine.thermalColor(t)
-        val r = (rgba[0].coerceIn(0f, 1f) * 255f).toInt()
-        val g = (rgba[1].coerceIn(0f, 1f) * 255f).toInt()
-        val b = (rgba[2].coerceIn(0f, 1f) * 255f).toInt()
-        val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        for (y in 0 until height) {
-            bmp.setPixel(x, y, argb)
-        }
-    }
-    return bmp
 }

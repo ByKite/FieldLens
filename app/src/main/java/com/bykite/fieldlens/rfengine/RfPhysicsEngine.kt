@@ -31,6 +31,31 @@ object RfPhysicsEngine {
     private const val RAD_TO_DEG = 180.0 / PI
     private const val EPS = 1e-9
 
+    // Only the last resolution is retained. Its arrays are read-only after publication.
+    @Volatile private var cachedGrid: DirectionGrid? = null
+
+    private class DirectionGrid(val rows: Int, val cols: Int) {
+        val x = DoubleArray(rows * cols)
+        val y = DoubleArray(rows * cols)
+        val z = DoubleArray(rows * cols)
+
+        init {
+            val dTheta = PI / (rows - 1)
+            val dPhi = TWO_PI / (cols - 1)
+            for (j in 0 until cols) {
+                val cosP = cos(j * dPhi)
+                val sinP = sin(j * dPhi)
+                for (i in 0 until rows) {
+                    val idx = i * cols + j
+                    val sinT = sin(i * dTheta)
+                    x[idx] = sinT * cosP
+                    y[idx] = cos(i * dTheta)
+                    z[idx] = sinT * sinP
+                }
+            }
+        }
+    }
+
     fun simulate(
         params: SimulationParams,
         thetaSteps: Int = 44,
@@ -39,48 +64,52 @@ object RfPhysicsEngine {
     ): SimulationResult {
         val safeThetaSteps = thetaSteps.coerceIn(16, 96)
         val safePhiSteps = phiSteps.coerceIn(24, 144)
-        val elements = buildElements(params)
-        val elementPatternKind = resolveElementPattern(params)
+        val field = Field(params)
+        val elements = field.elements
 
         val rows = safeThetaSteps + 1
         val cols = safePhiSteps + 1
         val fieldMag = DoubleArray(rows * cols)
-        val dirX = DoubleArray(rows * cols)
-        val dirY = DoubleArray(rows * cols)
-        val dirZ = DoubleArray(rows * cols)
+        val grid = cachedGrid?.takeIf { it.rows == rows && it.cols == cols }
+            ?: DirectionGrid(rows, cols).also { cachedGrid = it }
+        val dirX = grid.x
+        val dirY = grid.y
+        val dirZ = grid.z
 
         val dTheta = PI / safeThetaSteps
         val dPhi = TWO_PI / safePhiSteps
 
         var maxField = 0.0
-        var peakRow = 0
-        var peakCol = 0
+        var peakIdx = 0
 
         for (i in 0 until rows) {
-            val theta = i * dTheta
-            val sinT = sin(theta)
-            val cosT = cos(theta)
+            val ef = elementFactor(field.kind, dirY[i * cols], i * dTheta)
             for (j in 0 until cols) {
-                val phi = j * dPhi
-                val ux = sinT * cos(phi)
-                val uy = cosT
-                val uz = sinT * sin(phi)
-
-                val eVal = evaluateFieldMagnitude(ux, uy, uz, theta, elements, elementPatternKind)
                 val idx = i * cols + j
+                val eVal = field.factor(dirX[idx], dirY[idx], dirZ[idx]) * ef
                 fieldMag[idx] = eVal
-                dirX[idx] = ux
-                dirY[idx] = uy
-                dirZ[idx] = uz
-
                 if (eVal > maxField) {
                     maxField = eVal
-                    peakRow = i
-                    peakCol = j
+                    peakIdx = idx
                 }
             }
         }
-        val normDenom = if (maxField > EPS) maxField else 1.0
+        // Symmetric peaks can differ by a few ulps. Preserve the direct sum's scan order.
+        if (field.planar != null) {
+            val threshold = maxField - 1e-12 * elements.size
+            maxField = 0.0
+            for (idx in fieldMag.indices) {
+                if (fieldMag[idx] < threshold || idx in 1 until cols) continue
+                val exact = directFactor(dirX[idx], dirY[idx], dirZ[idx], elements) *
+                    elementFactor(field.kind, dirY[idx], (idx / cols) * dTheta)
+                if (exact > maxField) {
+                    maxField = exact
+                    peakIdx = idx
+                }
+            }
+        }
+        // Relative field strength must not depend on the absolute excitation scale.
+        val normDenom = if (maxField > 0.0) maxField else 1.0
 
         // 1. Numerical Spherical Integration for Directivity D0 = 4*pi * U_max / Prad
         var radiatedPowerIntegral = 0.0
@@ -99,19 +128,16 @@ object RfPhysicsEngine {
         val directivityLinear = if (radiatedPowerIntegral > EPS) (4.0 * PI) / radiatedPowerIntegral else 1.0
         val directivityDbi = (10.0 * log10(max(directivityLinear, 1.0))).toFloat().coerceIn(0f, 38f)
 
-        val peakIdx = peakRow * cols + peakCol
         val peakUx = dirX[peakIdx]
         val peakUy = dirY[peakIdx]
         val peakUz = dirZ[peakIdx]
 
         // 2. Front-to-Back Ratio
-        val backField = evaluateFieldMagnitude(
+        val backField = field.magnitude(
             -peakUx,
             -peakUy,
             -peakUz,
             acos((-peakUy).coerceIn(-1.0, 1.0)),
-            elements,
-            elementPatternKind,
         ) / normDenom
         val frontToBackDb = (-20.0 * log10(max(backField, 1e-2))).toFloat().coerceIn(0f, 40f)
 
@@ -123,26 +149,23 @@ object RfPhysicsEngine {
             peakUx = peakUx,
             peakUy = peakUy,
             peakUz = peakUz,
-            elements = elements,
-            patternKind = elementPatternKind,
+            field = field,
             normDenom = normDenom,
         )
         val hPlaneCut = sampleHPlaneCut(
-            params = params,
             cutPhiRad = cutPhiRad,
             peakUx = peakUx,
             peakUy = peakUy,
             peakUz = peakUz,
-            elements = elements,
-            patternKind = elementPatternKind,
+            field = field,
             normDenom = normDenom,
         )
 
         val hpbwE = computeHpbwDeg(ePlaneCut)
-        val hpbwH = if (params.preset == ArrayPreset.HALF_WAVE_DIPOLE) 360f else computeHpbwDeg(hPlaneCut)
+        val hpbwH = if (field.kind == ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE) 360f else computeHpbwDeg(hPlaneCut)
 
         // 4. Peak Sidelobe Level (SLL) & Grating Lobe Detection
-        val mainExclusionAngleRad = computeMainLobeExclusionRad(params, hpbwE, hpbwH)
+        val mainExclusionAngleRad = computeMainLobeExclusionRad(field.kind, hpbwE, hpbwH)
         val cosExclusion = cos(mainExclusionAngleRad)
         var maxSecondaryLinear = 0.0
 
@@ -184,7 +207,6 @@ object RfPhysicsEngine {
             params = params,
             theta0SignedRad = theta0SignedRad,
             phi0Rad = phi0Rad,
-            peakSidelobeDb = peakSidelobeDb,
         )
 
         // 5. Active Scan Impedance & Smith Chart Curve (RLC + Scan Blindness Approximation)
@@ -231,42 +253,24 @@ object RfPhysicsEngine {
         )
     }
 
-    /**
-     * Smooth 4-stop scientific plasma/thermal colormap:
-     * 0.00 -> Deep Observatory Indigo (#16204A)
-     * 0.35 -> Electric Cyan (#10B8E8)
-     * 0.70 -> Luminous Amber Gold (#F8B414)
-     * 1.00 -> Hot Thermal Magenta (#F8287C)
-     */
-    fun thermalColor(tRaw: Float): FloatArray {
-        val t = tRaw.coerceIn(0f, 1f)
-        val r: Float
-        val g: Float
-        val b: Float
-        when {
-            t < 0.35f -> {
-                val u = t / 0.35f
-                r = lerp(0.09f, 0.06f, u)
-                g = lerp(0.14f, 0.72f, u)
-                b = lerp(0.32f, 0.92f, u)
-            }
-            t < 0.70f -> {
-                val u = (t - 0.35f) / 0.35f
-                r = lerp(0.06f, 0.97f, u)
-                g = lerp(0.72f, 0.71f, u)
-                b = lerp(0.92f, 0.08f, u)
-            }
-            else -> {
-                val u = (t - 0.70f) / 0.30f
-                r = lerp(0.97f, 0.98f, u)
-                g = lerp(0.71f, 0.16f, u)
-                b = lerp(0.08f, 0.49f, u)
-            }
-        }
-        return floatArrayOf(r, g, b, 1f)
-    }
+    // Equally spaced sRGB stops with increasing relative luminance, shared by mesh and legend.
+    private val spectrum = intArrayOf(0x242864, 0x2254AC, 0x087DBD, 0x00A5BC, 0x33C6B3, 0xFFCB52, 0xFFF3D2)
 
-    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+    fun thermalColor(tRaw: Float): FloatArray = FloatArray(4).also { writeThermalColor(tRaw, it, 0) }
+
+    private fun writeThermalColor(tRaw: Float, out: FloatArray, offset: Int) {
+        val x = tRaw.coerceIn(0f, 1f) * spectrum.lastIndex
+        val i = x.toInt().coerceAtMost(spectrum.lastIndex - 1)
+        val a = spectrum[i]
+        val b = spectrum[i + 1]
+        val f = x - i
+        for (c in 0..2) {
+            val shift = 16 - c * 8
+            val start = (a shr shift) and 255
+            out[offset + c] = (start + (((b shr shift) and 255) - start) * f) / 255f
+        }
+        out[offset + 3] = 1f
+    }
 
     private enum class ElementPatternKind {
         PATCH_UPPER_HEMI,
@@ -288,7 +292,7 @@ object RfPhysicsEngine {
         }
     }
 
-    private fun buildElements(params: SimulationParams): List<AntennaElement> {
+    internal fun buildElements(params: SimulationParams): List<AntennaElement> {
         val theta0 = params.steerThetaDeg * DEG_TO_RAD
         val phi0 = params.steerPhiDeg * DEG_TO_RAD
         val ux0 = sin(theta0) * cos(phi0)
@@ -453,13 +457,101 @@ object RfPhysicsEngine {
         }
     }
 
-    private fun evaluateFieldMagnitude(
+    private class Field(params: SimulationParams) {
+        val elements = buildElements(params)
+        val kind = resolveElementPattern(params)
+        val planar = when {
+            params.customElements != null -> null
+            params.preset == ArrayPreset.PA_4X4_5G8 -> PlanarFactor(4, elements)
+            params.preset == ArrayPreset.PA_8X8_28G -> PlanarFactor(8, elements)
+            else -> null
+        }
+
+        fun factor(ux: Double, uy: Double, uz: Double): Double =
+            planar?.magnitude(ux, uz) ?: directFactor(ux, uy, uz, elements)
+
+        fun magnitude(ux: Double, uy: Double, uz: Double, theta: Double): Double =
+            factor(ux, uy, uz) * elementFactor(kind, uy, theta)
+    }
+
+    // Opposite elements are conjugates. Each mirrored quartet contributes
+    // 4 a cos(X + (p+q)/2) cos(Z + (p-q)/2), p,q being the stored phases at ±z.
+    private class PlanarFactor(n: Int, elements: List<AntennaElement>) {
+        private val half = n / 2
+        private val k = DoubleArray(half)
+        private val weight = DoubleArray(half)
+        private val phaseX = DoubleArray(half)
+        private val phaseZ = DoubleArray(half)
+        private val cx = DoubleArray(half)
+        private val cz = DoubleArray(half)
+        private val sx = DoubleArray(half)
+        private val sz = DoubleArray(half)
+        private val correction = DoubleArray(4 * half * half)
+        private val needsCorrection: Boolean
+
+        init {
+            fun at(i: Int, j: Int) = elements[(half + i) * n + half + j]
+            for (i in 0 until half) {
+                k[i] = TWO_PI * at(i, 0).xLambda
+                weight[i] = at(i, 0).amplitude.toDouble()
+                val p = at(i, i).phaseRad.toDouble()
+                val q = at(i, -1 - i).phaseRad.toDouble()
+                phaseX[i] = (p + q) * 0.5
+                phaseZ[i] = (p - q) * 0.5
+            }
+            // Float rounding breaks exact separability near nulls. Precompute the residual
+            // in the same axial cos/sin basis, without any per-pair trig during sampling.
+            var index = 0
+            for (i in 0 until half) {
+                for (j in 0 until half) {
+                    val a = at(i, j).amplitude.toDouble()
+                    val p = at(i, j).phaseRad.toDouble()
+                    val q = at(i, -1 - j).phaseRad.toDouble()
+                    val dx = (p + q) * 0.5 - phaseX[i]
+                    val dz = (p - q) * 0.5 - phaseZ[j]
+                    correction[index++] = a * cos(dx) * cos(dz) - weight[i] * weight[j]
+                    correction[index++] = -a * cos(dx) * sin(dz)
+                    correction[index++] = -a * sin(dx) * cos(dz)
+                    correction[index++] = a * sin(dx) * sin(dz)
+                }
+            }
+            needsCorrection = correction.any { it != 0.0 }
+        }
+
+        fun magnitude(ux: Double, uz: Double): Double {
+            var x = 0.0
+            var z = 0.0
+            for (i in 0 until half) {
+                val ax = k[i] * ux + phaseX[i]
+                val az = k[i] * uz + phaseZ[i]
+                cx[i] = cos(ax)
+                cz[i] = cos(az)
+                x += weight[i] * cx[i]
+                z += weight[i] * cz[i]
+                if (needsCorrection) {
+                    sx[i] = sin(ax)
+                    sz[i] = sin(az)
+                }
+            }
+            var sum = x * z
+            if (needsCorrection) {
+                var index = 0
+                for (i in 0 until half) {
+                    for (j in 0 until half) {
+                        sum += cx[i] * (correction[index++] * cz[j] + correction[index++] * sz[j]) +
+                            sx[i] * (correction[index++] * cz[j] + correction[index++] * sz[j])
+                    }
+                }
+            }
+            return 4.0 * abs(sum)
+        }
+    }
+
+    private fun directFactor(
         ux: Double,
         uy: Double,
         uz: Double,
-        theta: Double,
         elements: List<AntennaElement>,
-        patternKind: ElementPatternKind,
     ): Double {
         // 1. Complex Array Factor AF(u) = sum w_n * exp(j * (2*pi*(r_n . u) + phase_n))
         var re = 0.0
@@ -470,10 +562,11 @@ object RfPhysicsEngine {
             re += el.amplitude * cos(arg)
             im += el.amplitude * sin(arg)
         }
-        val af = hypot(re, im)
+        return hypot(re, im)
+    }
 
-        // 2. Element Radiation Factor EF(theta, phi)
-        val ef = when (patternKind) {
+    private fun elementFactor(patternKind: ElementPatternKind, uy: Double, theta: Double): Double {
+        return when (patternKind) {
             ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE -> {
                 val s = sin(theta)
                 if (abs(s) < 1e-4) 0.0 else abs(cos(0.5 * PI * cos(theta)) / s)
@@ -490,7 +583,6 @@ object RfPhysicsEngine {
                 if (abs(s) < 1e-4) 0.0 else abs(cos(0.5 * PI * cos(theta)) / s)
             }
         }
-        return af * ef
     }
 
     /**
@@ -503,10 +595,9 @@ object RfPhysicsEngine {
         params: SimulationParams,
         theta0SignedRad: Double,
         phi0Rad: Double,
-        peakSidelobeDb: Float,
     ): Boolean {
         if (params.customElements != null) return false
-        val d = params.spacingLambda.toDouble().coerceAtLeast(0.1)
+        val d = params.spacingLambda.coerceIn(0.15f, 2f).toDouble()
         val u0 = sin(theta0SignedRad) * cos(phi0Rad)
         val v0 = sin(theta0SignedRad) * sin(phi0Rad)
         return when (params.preset) {
@@ -521,15 +612,8 @@ object RfPhysicsEngine {
                 }
                 minOrderRadius <= 0.995
             }
-            ArrayPreset.TWO_SOURCE_GRATING -> {
-                var minOrderRadius = Double.POSITIVE_INFINITY
-                for (m in -2..2) {
-                    if (m == 0) continue
-                    val r = hypot(u0 + m / d, v0)
-                    if (r < minOrderRadius) minOrderRadius = r
-                }
-                minOrderRadius <= 0.995 || (d > 0.85 && peakSidelobeDb > -3.5f)
-            }
+            // A line array constrains only u. The duplicate beam can appear at v = 0.
+            ArrayPreset.TWO_SOURCE_GRATING -> (1.0 / d - abs(u0)) <= 0.995
             else -> false
         }
     }
@@ -540,14 +624,10 @@ object RfPhysicsEngine {
         peakUx: Double,
         peakUy: Double,
         peakUz: Double,
-        elements: List<AntennaElement>,
-        patternKind: ElementPatternKind,
+        field: Field,
         normDenom: Double,
     ): List<PolarSample> {
-        val canonicalVertical = params.preset == ArrayPreset.HALF_WAVE_DIPOLE ||
-            params.preset == ArrayPreset.YAGI_4EL ||
-            params.preset == ArrayPreset.UCA_8EL
-        if (canonicalVertical) {
+        if (field.kind != ElementPatternKind.PATCH_UPPER_HEMI) {
             val cosP = cos(cutPhiRad)
             val sinP = sin(cutPhiRad)
             return List(360) { deg ->
@@ -558,7 +638,7 @@ object RfPhysicsEngine {
                 val ux = horiz * cosP
                 val uz = horiz * sinP
                 val theta = acos(uy.coerceIn(-1.0, 1.0))
-                val lin = (evaluateFieldMagnitude(ux, uy, uz, theta, elements, patternKind) / normDenom)
+                val lin = (field.magnitude(ux, uy, uz, theta) / normDenom)
                     .coerceIn(0.0, 1.0)
                 val db = (20.0 * log10(max(lin, 1e-4))).toFloat().coerceIn(-45f, 0f)
                 PolarSample(deg.toFloat(), lin.toFloat(), db)
@@ -575,7 +655,7 @@ object RfPhysicsEngine {
             val uy = ca * peakUy + sa * eE[1]
             val uz = ca * peakUz + sa * eE[2]
             val theta = acos(uy.coerceIn(-1.0, 1.0))
-            val lin = (evaluateFieldMagnitude(ux, uy, uz, theta, elements, patternKind) / normDenom)
+            val lin = (field.magnitude(ux, uy, uz, theta) / normDenom)
                 .coerceIn(0.0, 1.0)
             val db = (20.0 * log10(max(lin, 1e-4))).toFloat().coerceIn(-45f, 0f)
             PolarSample(deg.toFloat(), lin.toFloat(), db)
@@ -583,25 +663,20 @@ object RfPhysicsEngine {
     }
 
     private fun sampleHPlaneCut(
-        params: SimulationParams,
         cutPhiRad: Double,
         peakUx: Double,
         peakUy: Double,
         peakUz: Double,
-        elements: List<AntennaElement>,
-        patternKind: ElementPatternKind,
+        field: Field,
         normDenom: Double,
     ): List<PolarSample> {
         // For dipole/Yagi/UCA, H-plane is the horizontal XZ plane (theta = 90 deg)
-        val horizontalCut = params.preset == ArrayPreset.HALF_WAVE_DIPOLE ||
-            params.preset == ArrayPreset.YAGI_4EL ||
-            params.preset == ArrayPreset.UCA_8EL
-        if (horizontalCut) {
+        if (field.kind != ElementPatternKind.PATCH_UPPER_HEMI) {
             return List(360) { deg ->
                 val phi = deg * DEG_TO_RAD
                 val ux = cos(phi)
                 val uz = sin(phi)
-                val lin = (evaluateFieldMagnitude(ux, 0.0, uz, 0.5 * PI, elements, patternKind) / normDenom)
+                val lin = (field.magnitude(ux, 0.0, uz, 0.5 * PI) / normDenom)
                     .coerceIn(0.0, 1.0)
                 val db = (20.0 * log10(max(lin, 1e-4))).toFloat().coerceIn(-45f, 0f)
                 PolarSample(deg.toFloat(), lin.toFloat(), db)
@@ -617,7 +692,7 @@ object RfPhysicsEngine {
             val uy = ca * peakUy + sa * eH[1]
             val uz = ca * peakUz + sa * eH[2]
             val theta = acos(uy.coerceIn(-1.0, 1.0))
-            val lin = (evaluateFieldMagnitude(ux, uy, uz, theta, elements, patternKind) / normDenom)
+            val lin = (field.magnitude(ux, uy, uz, theta) / normDenom)
                 .coerceIn(0.0, 1.0)
             val db = (20.0 * log10(max(lin, 1e-4))).toFloat().coerceIn(-45f, 0f)
             PolarSample(deg.toFloat(), lin.toFloat(), db)
@@ -682,11 +757,11 @@ object RfPhysicsEngine {
     }
 
     private fun computeMainLobeExclusionRad(
-        params: SimulationParams,
+        kind: ElementPatternKind,
         hpbwE: Float,
         hpbwH: Float,
     ): Double {
-        if (params.preset == ArrayPreset.HALF_WAVE_DIPOLE) return 1.2
+        if (kind == ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE) return 1.2
         val bw = max(hpbwE, hpbwH).coerceIn(8f, 70f)
         // First null lies approximately at 1.25 * HPBW from peak
         return (bw * 1.25 * DEG_TO_RAD).coerceIn(0.18, 1.05)
@@ -792,15 +867,11 @@ object RfPhysicsEngine {
                 positions[p3 + 2] = (r * dirZ[idx]).toFloat()
 
                 val uv2 = idx * 2
-                uvs[uv2] = norm.coerceIn(0.01f, 0.99f)
+                // Address texel centers, including the two endpoints, with no wrap at the peak.
+                uvs[uv2] = (norm * 255f + 0.5f) / 256f
                 uvs[uv2 + 1] = 0.5f
 
-                val rgba = thermalColor(norm)
-                val c4 = idx * 4
-                colors[c4] = rgba[0]
-                colors[c4 + 1] = rgba[1]
-                colors[c4 + 2] = rgba[2]
-                colors[c4 + 3] = rgba[3]
+                writeThermalColor(norm, colors, idx * 4)
             }
         }
 
@@ -896,6 +967,7 @@ object RfPhysicsEngine {
             mainBeamDirX = peakUx,
             mainBeamDirY = peakUy,
             mainBeamDirZ = peakUz,
+            columns = cols,
         )
     }
 }

@@ -93,6 +93,37 @@ class RfPhysicsEngineTest {
     }
 
     @Test
+    fun linearArrayOnlyConstrainsTheScanProjectionOntoItsAxis() {
+        val p = SimulationParams(preset = ArrayPreset.TWO_SOURCE_GRATING,
+            spacingLambda = 0.75f, steerThetaDeg = 60f, steerPhiDeg = 60f)
+        // u = 0.433: the first replica lies at u = -0.900, visible outside the steering plane.
+        assertTrue(RfPhysicsEngine.simulate(p).metrics.hasGratingLobe)
+        assertFalse(RfPhysicsEngine.simulate(p.copy(steerPhiDeg = 90f)).metrics.hasGratingLobe)
+        assertFalse(RfPhysicsEngine.simulate(p.copy(preset = ArrayPreset.PA_4X4_5G8,
+            steerPhiDeg = 45f, spacingLambda = 0.67f)).metrics.hasGratingLobe)
+    }
+
+    @Test
+    fun fourByFourLabSeparatesSpacingAndTaperAtFixedSteering() {
+        val baseline = SimulationParams(steerThetaDeg = 18f, steerPhiDeg = 25f)
+        val wide = RfPhysicsEngine.simulate(baseline.copy(spacingLambda = 1.20f))
+        val alerts = RfAdvisorEngine.diagnose(wide)
+        assertTrue(wide.metrics.hasGratingLobe)
+        assertFalse(alerts.any { it.id == "high_sidelobe" })
+        val fixed = RfPhysicsEngine.simulate(alerts.first().fixParams!!(wide.params))
+        assertEquals(baseline, fixed.params)
+        assertFalse(fixed.metrics.hasGratingLobe)
+        assertTrue(RfAdvisorEngine.compare(wide, fixed)!!.contains("栅瓣消除"))
+        val taper = RfAdvisorEngine.diagnose(fixed).first()
+        val weighted = RfPhysicsEngine.simulate(taper.fixParams!!(fixed.params))
+        assertEquals(baseline.copy(windowFunction = WindowFunction.CHEBYSHEV), weighted.params)
+        assertTrue(weighted.metrics.peakSidelobeDb < fixed.metrics.peakSidelobeDb - 8f)
+        assertTrue(weighted.metrics.hpbwEPlaneDeg > fixed.metrics.hpbwEPlaneDeg)
+        assertTrue(RfAdvisorEngine.compare(fixed, weighted)!!.contains("HPBW"))
+        assertEquals(null, RfAdvisorEngine.compare(wide, weighted))
+    }
+
+    @Test
     fun beamSteeringTracksRequestedDirection() {
         val targetTheta = 30.0 * PI / 180.0
         val targetPhi = 45.0 * PI / 180.0

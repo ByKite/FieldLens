@@ -1,15 +1,15 @@
 ﻿param(
-    [int]$DurationSeconds = 1860,
-    [int]$CycleSeconds = 90
+    [ValidateRange(1,86400)][int]$DurationSeconds = 1860,
+    [ValidateRange(1,300)][int]$CycleSeconds = 90,
+    [ValidatePattern('^emulator-[0-9]+$')][string]$Device = 'emulator-5554'
 )
 
-$ErrorActionPreference = 'Continue'
-$env:PICO_HOME = "D:\myAPP\PicoHome"
-$env:PICO_CLI_REGION = "cn"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 $Pkg = "com.bykite.fieldlens"
-$OutDir = "D:\myStudy\AndroidProjects\pico-space-2026\FieldLens\soak_evidence"
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$OutDir = Join-Path $PSScriptRoot "../shots/soak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory -Path $OutDir | Out-Null
 
 $ReportLog = Join-Path $OutDir "soak_30min_report.log"
 $LogcatOut = Join-Path $OutDir "soak_30min_logcat.txt"
@@ -24,40 +24,102 @@ function Write-Log([string]$Msg) {
     Add-Content -Path $ReportLog -Value $line -Encoding UTF8
 }
 
+function Save-SpatialShot([string]$Name) {
+    $path = Join-Path $OutDir $Name
+    pico-cli capture screenshot -d $Device --spatial --size 2560x1440 --out $path | Out-Null
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path $path) -or (Get-Item $path).Length -eq 0) {
+        throw "Could not capture $Name"
+    }
+}
+
+function Get-AppPid {
+    $processId = "$(adb -s $Device shell pidof $Pkg)".Trim()
+    if ($LASTEXITCODE -ne 0 -or $processId -notmatch '^\d+$') {
+        throw "Cannot verify $Pkg PID on $Device (device disconnected or app stopped)"
+    }
+    return $processId
+}
+
 "" | Set-Content -Path $ReportLog -Encoding UTF8
 Write-Log "=== FieldLens 30-Minute Stability Soak Test Starting (target=${DurationSeconds}s) ==="
 
-# Ensure clean start with fresh PID and logcat
-adb logcat -c
-adb shell am force-stop $Pkg
+$apk = Join-Path $PSScriptRoot '../app/build/outputs/apk/debug/app-debug.apk'
+$hash = (Get-FileHash $apk -Algorithm SHA256).Hash
+$installed = (adb -s $Device shell pm path $Pkg | Select-Object -First 1) -replace '^package:', ''
+if (!$installed -or (adb -s $Device shell sha256sum $installed) -notmatch "^$hash\s") {
+    throw "Install the current debug APK before running this test."
+}
+Write-Log "APK SHA256=$hash Device=$Device Output=$OutDir"
+
+# Stream from launch; a final dump only retains the tail of Android's ring buffer.
+adb -s $Device shell am force-stop $Pkg
+if ($LASTEXITCODE) { throw "Cannot stop $Pkg on $Device" }
 Start-Sleep -Seconds 2
-pico-cli app launch $Pkg | Out-Null
+$stream = Start-Process adb -ArgumentList "-s $Device logcat -T 1 -s FieldLens:E FieldLens3D:E AndroidRuntime:E ActivityManager:E" -RedirectStandardOutput $LogcatOut -NoNewWindow -PassThru
+try {
+pico-cli app launch $Pkg -d $Device | Out-Null
+if ($LASTEXITCODE) { throw "Cannot launch $Pkg on $Device" }
 Start-Sleep -Seconds 8
 
-$InitialPid = (adb shell pidof $Pkg).Trim()
-if (-not $InitialPid) {
-    Write-Log "FAIL: Could not find running PID for $Pkg after launch!"
-    exit 1
-}
+$InitialPid = Get-AppPid
 Write-Log "Launched $Pkg with PID=$InitialPid"
-pico-cli capture screenshot --spatial --size 1920x1080 --replace --out (Join-Path $OutDir "soak-00min-start.png") | Out-Null
+# A running process can still show an empty room during cold ECS initialization.
+$deadline = (Get-Date).AddSeconds(35)
+do {
+    $buttons = (pico-cli interact query -d $Device --package $Pkg --action click --format json | ConvertFrom-Json).data.controls.name
+    if ($buttons -contains '复位' -and $buttons -contains '锁定参考 A' -and $buttons -contains 'Smith') { break }
+    if ((Get-Date) -ge $deadline) { throw "Three startup windows not ready on $Device" }
+    Start-Sleep -Seconds 1
+} while ($true)
+Write-Log "Volume, console and analyzer ready"
+Save-SpatialShot 'soak-00min-start.png'
 
 $Actions = @(
-    "开启自动波束扫描",
-    "实体\+网格",
+    "锁定参考 A",
+    "观察栅瓣",
+    "消除栅瓣",
+    "抑制旁瓣",
+    "恢复 A",
+    "清除 A",
+    "自动扫描",
+    "显示设置",
+    "曲面网格",
+    "返回调参",
     "8×8 毫米波",
-    "切比雪夫",
-    "开启自动波束扫描",
-    "栅瓣干涉阵",
-    "全息线框",
-    "热力实体",
+    "^切比雪夫$",
+    "自动扫描",
+    "宽距线阵",
+    "显示设置",
+    "结构线框",
+    "热力曲面",
+    "返回调参",
     "半波偶极子",
     "四单元八木",
     "8元圆阵",
     "4×4 相控阵",
     "汉明",
-    "开启自动波束扫描"
+    "自动扫描",
+    "二项式",
+    "4×4 相控阵"
 )
+$Expected = @{
+    "锁定参考 A" = "参考 A 已锁定|虚线 A\s+/\s+实线 B"
+    "观察栅瓣" = "出现栅瓣"
+    "消除栅瓣" = "栅瓣消除"
+    "抑制旁瓣" = "相对 A\s+SLL -10\.1 dB\s+E 宽 \+5\.0°"
+    "恢复 A" = "切比雪夫 → 均匀"
+    "清除 A" = "锁定参考 A"
+    "自动扫描" = "停止扫描"
+    "显示设置" = "仿真更新 #"
+    "返回调参" = "幅度窗"
+    "二项式" = "^自动扫描$"
+    "8×8 毫米波" = "28\.00 GHz · 64 阵元"
+    "宽距线阵" = "5\.80 GHz · 4 阵元"
+    "半波偶极子" = "2\.40 GHz · 1 阵元"
+    "四单元八木" = "0\.433 GHz · 4 阵元"
+    "8元圆阵" = "3\.50 GHz · 8 阵元"
+    "4×4 相控阵" = "5\.80 GHz · 16 阵元"
+}
 
 $StartTime = Get-Date
 $Cycle = 0
@@ -66,12 +128,8 @@ $Failed = $false
 
 while ($true) {
     $Elapsed = [int]((Get-Date) - $StartTime).TotalSeconds
-    $CurrentPid = (adb shell pidof $Pkg).Trim()
-    if (-not $CurrentPid) {
-        Write-Log "FAIL at ${Elapsed}s: Process $Pkg disappeared (CRASH)!"
-        $Failed = $true
-        break
-    }
+    $CurrentPid = Get-AppPid
+    if ($stream.HasExited) { throw "Logcat stream stopped at ${Elapsed}s" }
     if ($CurrentPid -ne $InitialPid) {
         Write-Log "FAIL at ${Elapsed}s: PID changed from $InitialPid to $CurrentPid (SILENT RESTART)!"
         $Failed = $true
@@ -79,7 +137,7 @@ while ($true) {
     }
 
     # Sample memory via dumpsys meminfo
-    $memText = adb shell dumpsys meminfo $Pkg
+    $memText = adb -s $Device shell dumpsys meminfo $Pkg
     $pssKb = 0; $javaKb = 0; $nativeKb = 0
     foreach ($ln in $memText) {
         if ($ln -match "TOTAL PSS:\s+(\d+)") { $pssKb = [int]$Matches[1] }
@@ -88,21 +146,33 @@ while ($true) {
         if ($ln -match "Native Heap:\s+(\d+)") { $nativeKb = [int]$Matches[1] }
     }
 
-    # Execute scheduled interactive UI click
+    if (!$pssKb) { throw "Missing PSS at ${Elapsed}s" }
     $targetPattern = $Actions[$Cycle % $Actions.Count]
     $actionLabel = "none"
     try {
-        $raw = pico-cli interact query --package $Pkg --format json 2>$null
-        if ($raw) {
-            $parsed = $raw | ConvertFrom-Json
-            $nodeObj = $parsed.data.controls | Where-Object { $_.name -match $targetPattern } | Select-Object -First 1
-            if ($nodeObj) {
-                pico-cli interact perform --package $Pkg --node $nodeObj.node --action-id 16 --format json 2>$null | Out-Null
-                $actionLabel = $targetPattern
+        $raw = pico-cli interact query -d $Device --package $Pkg --action click --format json
+        $parsed = $raw | ConvertFrom-Json
+        # Keep input on the console when the same action is also on the volume toolbar.
+        $console = $parsed.data.controls | Where-Object name -eq '4×4 相控阵' | Select-Object -First 1
+        $nodeObj = $parsed.data.controls | Where-Object { $_.window -eq $console.window -and $_.name -match $targetPattern } | Select-Object -First 1
+        if (!$nodeObj) { throw "Control not found: $targetPattern" }
+        $click = pico-cli interact perform -d $Device --package $Pkg --node $nodeObj.node --action-id 16 --format json | ConvertFrom-Json
+        if (!$click.data.performed) { throw "Click failed: $targetPattern" }
+        $actionLabel = $targetPattern
+        if ($Expected.ContainsKey($targetPattern)) {
+            $after = (pico-cli interact query -d $Device --package $Pkg | ConvertFrom-Json).data
+            $names = @($after.controls.name) + @($after.content.name)
+            $match = $names -match $Expected[$targetPattern] | Select-Object -First 1
+            if (!$match) { throw "Expected after ${targetPattern}: $($Expected[$targetPattern])" }
+            Write-Log "Verified $targetPattern => $match"
+            if ($targetPattern -eq '抑制旁瓣' -and $Cycle -lt $Actions.Count) {
+                Save-SpatialShot 'soak-reference-overlay.png'
             }
         }
     } catch {
-        Write-Log "WARN at ${Elapsed}s: interact cycle warning: $($_.Exception.Message)"
+        Write-Log "FAIL at ${Elapsed}s: $($_.Exception.Message)"
+        $Failed = $true
+        break
     }
 
     $tsIso = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ss")
@@ -111,7 +181,7 @@ while ($true) {
 
     if (-not $Shot15Taken -and $Elapsed -ge 900) {
         $Shot15Taken = $true
-        pico-cli capture screenshot --spatial --size 1920x1080 --replace --out (Join-Path $OutDir "soak-15min-mid.png") | Out-Null
+        Save-SpatialShot 'soak-15min-mid.png'
         Write-Log "Captured 15-minute midpoint screenshot"
     }
 
@@ -124,20 +194,29 @@ while ($true) {
 }
 
 # Capture final screenshot and full filtered logcat
-pico-cli capture screenshot --spatial --size 1920x1080 --replace --out (Join-Path $OutDir "soak-30min-end.png") | Out-Null
-$logDump = adb logcat -d -s FieldLens:E FieldLens3D:E AndroidRuntime:E ActivityManager:E
-$logDump | Set-Content -Path $LogcatOut -Encoding UTF8
+Save-SpatialShot 'soak-30min-end.png'
+$FinalPid = Get-AppPid
+if ($stream.HasExited) { throw "Logcat ended before the final capture" }
+} finally {
+    if (!$stream.HasExited) { $stream.Kill() }
+    $stream.WaitForExit()
+}
+$logDump = Get-Content $LogcatOut -Encoding UTF8
 
-$fatalHits = ($logDump | Select-String -Pattern "FATAL EXCEPTION|ANR in com\.bykite\.fieldlens|Error updating RfVolumeStage|FATAL initializing").Count
-$heartbeats = ($logDump | Select-String -Pattern "HEARTBEAT").Count
+$fatalHits = ($logDump | Select-String -Pattern "FATAL EXCEPTION|ANR in com\.bykite\.fieldlens|Error updating RfVolumeStage|FATAL initializing|Error during VolumeSceneHolder|Window navigation failed").Count
+$heartbeats = ($logDump | Select-String -Pattern "\s$InitialPid\s+\d+ E FieldLens: HEARTBEAT").Count
 $finalElapsed = [int]((Get-Date) - $StartTime).TotalSeconds
 
 Write-Log "=== SOAK SUMMARY ==="
-Write-Log "Elapsed=${finalElapsed}s InitialPID=$InitialPid FinalPID=$((adb shell pidof $Pkg).Trim()) Heartbeats=$heartbeats FatalOrErrorHits=$fatalHits"
+Write-Log "Elapsed=${finalElapsed}s InitialPID=$InitialPid FinalPID=$FinalPid Heartbeats=$heartbeats FatalOrErrorHits=$fatalHits"
 
-if ($Failed -or $fatalHits -gt 0 -or $finalElapsed -lt 1800) {
+if ($Failed -or $fatalHits -gt 0 -or $InitialPid -ne $FinalPid -or $finalElapsed -lt $DurationSeconds -or
+    $heartbeats -lt [math]::Floor($DurationSeconds / 60) -or
+    !($logDump -match "\s$InitialPid\s+\d+ E FieldLens3D: 3D Volumetric RF stage initialized")) {
     Write-Log "SOAK RESULT: FAIL"
     exit 1
+} elseif ($DurationSeconds -lt 1800) {
+    Write-Log "SMOKE RESULT: PASS (short run only)"
 } else {
     Write-Log "SOAK RESULT: PASS (Continuous >= 30 min, 0 crashes, 0 ANR, 0 3D update errors)"
     exit 0
