@@ -5,7 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.ui.graphics.toArgb
 import com.bykite.fieldlens.rfengine.AntennaElement
+import com.bykite.fieldlens.rfengine.FieldOverlayGeometry
 import com.bykite.fieldlens.rfengine.LobeMeshData
+import com.bykite.fieldlens.rfengine.RibbonMeshData
 import com.bykite.fieldlens.ui.spectrum
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.TextureResource
@@ -81,11 +83,16 @@ internal fun referenceDial(radius: Float): MeshModel {
     return MeshModel(positions = points, triangleIndices = indices)
 }
 
-internal fun sameElementLayout(a: List<AntennaElement>, b: List<AntennaElement>): Boolean =
+internal fun ribbonModel(data: RibbonMeshData): MeshModel =
+    MeshModel(positions = Vector3.fromFloatArray(data.positions), triangleIndices = data.triangleIndices.toList())
+
+internal fun sameElementLayout(a: List<AntennaElement>, b: List<AntennaElement>, checkPhase: Boolean = false): Boolean =
     a === b || a.size == b.size && a.indices.all { i ->
         val x = a[i]
         val y = b[i]
-        x.xLambda == y.xLambda && x.yLambda == y.yLambda && x.zLambda == y.zLambda && x.amplitude == y.amplitude
+        x.xLambda == y.xLambda && x.yLambda == y.yLambda && x.zLambda == y.zLambda &&
+            x.amplitude == y.amplitude &&
+            (!checkPhase || FieldOverlayGeometry.phaseBucketIndex(x.phaseRad) == FieldOverlayGeometry.phaseBucketIndex(y.phaseRad))
     }
 
 internal class ArrayFootprint(elements: List<AntennaElement>) {

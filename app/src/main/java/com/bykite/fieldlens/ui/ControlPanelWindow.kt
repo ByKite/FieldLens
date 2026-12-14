@@ -47,8 +47,10 @@ fun ControlPanelWindow(modifier: Modifier = Modifier) {
         }
         Experiment(state)
         Rule()
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = tight) {
             Label(p.customName ?: p.preset.shortTitle, Ink.white, Type.section, Modifier.weight(1f), strong = true)
+            Key(if (state.demoTourStep != null) "停止演示" else "自动演示",
+                active = state.demoTourStep != null) { FieldLensStore.toggleDemoTour() }
             if (steerable) Key(if (state.autoSweepEnabled) "停止扫描" else "自动扫描",
                 active = state.autoSweepEnabled) { FieldLensStore.toggleAutoSweep() }
             Key(if (settings) "返回调参" else "显示设置", active = settings) { settings = !settings }
@@ -130,36 +132,57 @@ private fun Experiment(state: FieldLensUiState) {
         }
     }
     val message = when {
+        state.demoTourCaption != null -> state.demoTourCaption
         fix != null -> "出现栅瓣 · 间距过大，多个方向同时同相叠加。"
         state.autoSweepEnabled -> "自动扫描中 · 手动调参即停扫"
         a != null && tapered && a.params.windowFunction != p.windowFunction ->
             "相对 A   SLL ${(state.result.metrics.peakSidelobeDb - a.metrics.peakSidelobeDb).delta()} dB   E 宽 ${(state.result.metrics.hpbwEPlaneDeg - a.metrics.hpbwEPlaneDeg).delta()}°"
         state.comparison != null -> state.comparison
-        a != null -> "参考 A 已锁定 · 分析仪用虚线保留 A，实线显示 B"
-        p.hasGratingTest -> "锁定参考 A，保持扫描角不变，再把间距调到 1.20λ。"
-        else -> "锁定参考后，可在分析仪比较两次实验的切面。"
+        a != null -> "参考 A 已锁定 · 三维叠加 A 残影，分析仪虚线保留 A"
+        p.hasGratingTest -> "锁定参考 A，或点「自动演示」看离面栅瓣与 3D 残影对照。"
+        else -> "锁定参考后，可在三维残影与分析仪比较两次实验。"
     }
-    Label(message, if (fix == null) Ink.soft else Ink.fault, Type.label, Modifier.fillMaxWidth(), lines = 2)
+    val messageColor = when {
+        fix != null -> Ink.fault
+        state.demoTourCaption != null -> Ink.cyan
+        else -> Ink.soft
+    }
+    Label(message, messageColor, Type.label, Modifier.fillMaxWidth(), lines = 2)
 }
 
 @Composable
 private fun DisplaySettings(state: FieldLensUiState) {
-    Label("三维显示", Ink.soft, Type.section)
-    Row(horizontalArrangement = gap) {
-        RenderStyle.entries.forEach { style ->
-            Key(style.titleZh, Modifier.weight(1f), active = state.params.renderStyle == style) { FieldLensStore.setRenderStyle(style) }
+    Column(verticalArrangement = gap) {
+        Row(horizontalArrangement = tight) {
+            RenderStyle.entries.forEach { style ->
+                Key(style.titleZh, Modifier.weight(1f), active = state.params.renderStyle == style) { FieldLensStore.setRenderStyle(style) }
+            }
         }
-    }
-    Row(horizontalArrangement = gap) {
-        ScaleMode.entries.forEach { mode ->
-            Key(mode.titleZh, Modifier.weight(1f), active = state.params.scaleMode == mode) { FieldLensStore.setScaleMode(mode) }
+        Row(horizontalArrangement = tight, verticalAlignment = Alignment.CenterVertically) {
+            ScaleMode.entries.forEach { mode ->
+                Key(mode.titleZh, Modifier.weight(1f), active = state.params.scaleMode == mode) { FieldLensStore.setScaleMode(mode) }
+            }
+            if (state.params.scaleMode == ScaleMode.LOG_DB) {
+                listOf(20f, 30f, 40f).forEach { db ->
+                    Key("${db.fmt(0)}dB", active = abs(state.params.dynamicRangeDb - db) < 0.5f) {
+                        FieldLensStore.setDynamicRangeDb(db)
+                    }
+                }
+            }
         }
-        Key("坐标环", active = state.showCutRings) { FieldLensStore.toggleCutRings() }
-        Key("读数", active = state.showFloatingBadge) { FieldLensStore.toggleFloatingBadge() }
+        Row(horizontalArrangement = tight) {
+            Key("E/H 切面", Modifier.weight(1f), active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
+            Key("参考残影", Modifier.weight(1f), active = state.showReferenceGhost) { FieldLensStore.toggleReferenceGhost() }
+            Key("相位色", Modifier.weight(1f), active = state.showPhaseColors) { FieldLensStore.togglePhaseColors() }
+        }
+        Row(horizontalArrangement = tight) {
+            Key("坐标环", Modifier.weight(1f), active = state.showCutRings) { FieldLensStore.toggleCutRings() }
+            Key("悬浮读数", Modifier.weight(1f), active = state.showFloatingBadge) { FieldLensStore.toggleFloatingBadge() }
+        }
+        Label("青 E / 琥珀 H 随主瓣偏转；残影示 A 三维轮廓；贴片高示幅度、色示电扫相位。", Ink.soft, Type.small, lines = 2)
+        Label("仿真更新 #${state.simulationCount}    运行 ${state.uptimeSeconds} s", Ink.muted, Type.small, mono = true)
+        state.statusMessage?.let { Label(it, Ink.soft, Type.small, lines = 1) }
     }
-    Label("实环 XZ，每小格 5°；虚环 XY，每大格 15°。箭头指向空间采样峰，扫描角是设定值。贴片高度示意相对幅度。", Ink.soft, Type.body, lines = 3)
-    Label("仿真更新 #${state.simulationCount}    运行 ${state.uptimeSeconds} s", Ink.muted, Type.small, mono = true)
-    state.statusMessage?.let { Label(it, Ink.soft, Type.small, lines = 2) }
 }
 
 @Composable
@@ -178,7 +201,7 @@ private fun FixedPattern(state: FieldLensUiState) {
     Label("固定天线 · 只改变观察方向", Ink.soft, Type.label)
     Row(horizontalArrangement = gap) {
         VolumeCameraPreset.entries.forEach { view ->
-            Key(view.titleZh, Modifier.weight(1f)) { FieldLensStore.setCameraPreset(view) }
+            Key(view.titleZh, Modifier.weight(1f), active = view == state.cameraPreset) { FieldLensStore.setCameraPreset(view) }
         }
     }
     Row(horizontalArrangement = gap) {
@@ -254,7 +277,7 @@ private fun Presets(selected: ArrayPreset?) {
                 val elements = remember(preset) {
                     RfPhysicsEngine.buildElements(SimulationParams(preset, spacingLambda = preset.defaultSpacingLambda))
                 }
-                Key(if (preset == ArrayPreset.TWO_SOURCE_GRATING) "宽距线阵" else preset.shortTitle,
+                Key(preset.shortTitle,
                     Modifier.weight(1f).height(72.dp), active = preset == selected,
                     graphic = { Topology(elements, Modifier.size(42.dp), preset, if (preset == selected) Ink.cyan else Ink.soft) }
                 ) { FieldLensStore.selectPreset(preset) }

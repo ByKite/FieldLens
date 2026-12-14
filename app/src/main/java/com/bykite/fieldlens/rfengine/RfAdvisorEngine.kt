@@ -43,8 +43,8 @@ object RfAdvisorEngine {
                     id = "grating_lobe",
                     severity = DiagnosticSeverity.CRITICAL,
                     titleZh = "检测到空间栅瓣溢出 (Grating Lobe)",
-                    explanationZh = "间距 ${"%.2f".format(params.spacingLambda)}λ，超过保守参考值 ${"%.2f".format(m.gratingLobeMarginLambda)}λ。先缩小间距消除栅瓣，再调加权压低旁瓣。",
-                    actionLabelZh = "一键收敛间距至 ${"%.2f".format(safeD)}λ",
+                    explanationZh = "间距 ${"%.2f".format(Locale.US, params.spacingLambda)}λ，超过保守参考值 ${"%.2f".format(Locale.US, m.gratingLobeMarginLambda)}λ。先缩小间距消除栅瓣，再调加权压低旁瓣。",
+                    actionLabelZh = "一键收敛间距至 ${"%.2f".format(Locale.US, safeD)}λ",
                     fixParams = { p -> p.copy(spacingLambda = safeD) },
                 )
             )
@@ -59,7 +59,7 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "high_sidelobe",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "旁瓣电平偏高 (SLL = ${"%.1f".format(m.peakSidelobeDb)} dB)",
+                    titleZh = "旁瓣电平偏高 (SLL = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)",
                     explanationZh = "切比雪夫加权通常能压低旁瓣，但主瓣可能变宽。切换后对比 SLL 和半功率波束宽度（HPBW）。",
                     actionLabelZh = "切换切比雪夫加权",
                     fixParams = { p -> p.copy(windowFunction = WindowFunction.CHEBYSHEV) },
@@ -74,9 +74,9 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "large_scan_angle",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "大角度扫描展宽与失配 (θ₀ = ${"%.0f".format(params.steerThetaDeg)}°)",
-                    explanationZh = "相控阵大角电扫时有效口径按 cos θ₀ 投影缩减，波束显著展宽且单元互耦引发有源阻抗漂移（当前 VSWR=${"%.2f".format(m.activeVswr)}）。",
-                    actionLabelZh = "回退扫描角至 ${"%.0f".format(moderated)}°",
+                    titleZh = "大角度扫描展宽与失配 (θ₀ = ${"%.0f".format(Locale.US, params.steerThetaDeg)}°)",
+                    explanationZh = "相控阵大角电扫时有效口径按 cos θ₀ 投影缩减，波束显著展宽且单元互耦引发有源阻抗漂移（当前 VSWR=${"%.2f".format(Locale.US, m.activeVswr)}）。",
+                    actionLabelZh = "回退扫描角至 ${"%.0f".format(Locale.US, moderated)}°",
                     fixParams = { p -> p.copy(steerThetaDeg = moderated) },
                 )
             )
@@ -88,8 +88,8 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "vswr_mismatch",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "有源驻波比偏高 (VSWR = ${"%.2f".format(m.activeVswr)})",
-                    explanationZh = "当前端口反射系数 |Γ| 偏大（S11=${"%.1f".format(m.activeS11Db)} dB），建议优化阵元电间距至 0.50λ 附近并控制扫描角在 ±40° 以内。",
+                    titleZh = "有源驻波比偏高 (VSWR = ${"%.2f".format(Locale.US, m.activeVswr)})",
+                    explanationZh = "当前端口反射系数 |Γ| 偏大（S11=${"%.1f".format(Locale.US, m.activeS11Db)} dB），建议优化阵元电间距至 0.50λ 附近并控制扫描角在 ±40° 以内。",
                     actionLabelZh = "一键恢复标准 0.50λ 匹配态",
                     fixParams = { p -> p.copy(spacingLambda = 0.50f, steerThetaDeg = p.steerThetaDeg.coerceIn(-35f, 35f)) },
                 )
@@ -103,8 +103,8 @@ object RfAdvisorEngine {
                     id = "rf_healthy",
                     severity = DiagnosticSeverity.OK,
                     titleZh = "当前没有调参建议",
-                    explanationZh = "方向性系数 D₀ = ${"%.1f".format(m.directivityDbi)} dBi，" +
-                        "最高旁瓣 SLL = ${"%.1f".format(m.peakSidelobeDb)} dB。教学近似：VSWR = ${"%.2f".format(m.activeVswr)}，S11 = ${"%.1f".format(m.activeS11Db)} dB。",
+                    explanationZh = "方向性系数 D₀ = ${"%.1f".format(Locale.US, m.directivityDbi)} dBi，" +
+                        "最高旁瓣 SLL = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB。教学近似：VSWR = ${"%.2f".format(Locale.US, m.activeVswr)}，S11 = ${"%.1f".format(Locale.US, m.activeS11Db)} dB。",
                 )
             )
         }

@@ -87,6 +87,7 @@ private fun Diagnostics(state: FieldLensUiState) {
                 "grating_lobe" -> "间距   ${p.spacingLambda.fmt(2)}λ → ${target!!.spacingLambda.fmt(2)}λ"
                 "high_sidelobe" -> "SLL   ${m.peakSidelobeDb.fmt()} dB"
                 "large_scan_angle" -> "θ₀   ${p.steerThetaDeg.fmt(0)}° → ${target!!.steerThetaDeg.fmt(0)}°"
+                "vswr_mismatch" -> "VSWR   ${m.activeVswr.fmt(2)} → 0.50λ"
                 else -> "D₀   ${m.directivityDbi.fmt()} dBi"
             }, Ink.white, Type.section, mono = true)
             Label("E 宽 ${m.hpbwEPlaneDeg.fmt(0)}°   H 宽 ${m.hpbwHPlaneDeg.fmt(0)}°", Ink.soft, Type.body, mono = true)

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -11,6 +12,37 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 class RfPhysicsEngineTest {
+
+    @Test
+    fun gratingPresetMatchesConsoleLabel() {
+        assertEquals("宽距线阵", ArrayPreset.TWO_SOURCE_GRATING.shortTitle)
+    }
+
+    @Test
+    fun allDiagnosticNumbersUseDecimalPointsUnderGermanLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.GERMANY)
+            val result = RfPhysicsEngine.simulate(SimulationParams())
+            val healthy = result.metrics.copy(hasGratingLobe = false, peakSidelobeDb = -21.5f, activeVswr = 1.25f)
+            val cases = mapOf(
+                "grating_lobe" to result.copy(metrics = healthy.copy(hasGratingLobe = true)),
+                "high_sidelobe" to result.copy(metrics = healthy.copy(peakSidelobeDb = -12.5f)),
+                "large_scan_angle" to result.copy(params = result.params.copy(steerThetaDeg = 55f), metrics = healthy),
+                "vswr_mismatch" to result.copy(metrics = healthy.copy(activeVswr = 2.35f)),
+                "rf_healthy" to result.copy(metrics = healthy),
+            )
+            for ((id, input) in cases) {
+                val card = RfAdvisorEngine.diagnose(input).single()
+                assertEquals(id, card.id)
+                val text = listOfNotNull(card.titleZh, card.explanationZh, card.actionLabelZh).joinToString()
+                assertFalse(text, Regex("""\d,\d""").containsMatchIn(text))
+                assertTrue(text, Regex("""\d\.\d""").containsMatchIn(text))
+            }
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
 
     @Test
     fun halfWaveDipoleMatchesTheoreticalDirectivity() {

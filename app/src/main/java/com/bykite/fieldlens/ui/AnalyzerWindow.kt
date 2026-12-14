@@ -48,10 +48,10 @@ fun AnalyzerWindow(modifier: Modifier = Modifier) {
                 Label(if (db) "dB" else "|E| / 峰值", Ink.soft, Type.small)
             }
             PolarPlot(live, reference, Modifier.fillMaxWidth().weight(1f))
-            Label(if (reference != null) "虚线 A   /   实线 B     各自按空间峰值归一化"
+            Label(if (reference != null) "虚线 A   /   实线 B（三维同步 A 残影）· 按峰值归一化"
                 else if (p.isDipole || p.preset == ArrayPreset.YAGI_4EL || p.preset == ArrayPreset.UCA_8EL)
                     "垂直 E 面  /  水平 H 面      角度步长 1°"
-                else "正交切面   ·   E 面扫描角 θ₀，H 面以波束轴为 0°",
+                else "正交切面   ·   青色 E 面与琥珀色 H 面与三维丝带同源",
                 Ink.soft, Type.small, Modifier.fillMaxWidth(), align = TextAlign.Center)
             Rule()
             val a = reference
@@ -200,11 +200,14 @@ private fun PolarPlot(live: SimulationResult, reference: SimulationResult?, modi
                         center + u * (r + (if (i % 15 == 0) 6 else 3).dp.toPx()), 1.dp.toPx())
                     if (i % 45 == 0) textAt("$i°", center + u * (r + 20.dp.toPx()), label)
                 }
-                val rings = if (db) 6 else 4
+                val rings = if (db) when {
+                    range >= 35f || range <= 25f -> 4
+                    else -> 6
+                } else 4
                 for (i in 1..rings) {
                     val fraction = i.toFloat() / rings
                     drawCircle(if (i == rings) Ink.soft else Ink.grid, r * fraction, style = Stroke(1.dp.toPx()))
-                    if (i != rings && (!db || i % 2 == 0)) {
+                    if (i != rings && (!db || rings <= 4 || i % 2 == 0)) {
                         val pos = center + directions[207] * (r * fraction)
                         textAt(if (db) ((fraction - 1) * range).fmt(0) else fraction.fmt(2), pos, label)
                     }

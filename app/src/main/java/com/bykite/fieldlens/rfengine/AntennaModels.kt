@@ -59,7 +59,7 @@ enum class ArrayPreset(
     TWO_SOURCE_GRATING(
         id = "grating_demo",
         titleZh = "宽间距相干干涉阵 (栅瓣)",
-        shortTitle = "栅瓣干涉阵",
+        shortTitle = "宽距线阵",
         defaultFreqGhz = 5.8f,
         defaultSpacingLambda = 1.20f,
         descriptionZh = "d/λ > 1 经典栅瓣溢出实验，直观观察虚假主瓣产生与消除",
@@ -150,6 +150,18 @@ data class LobeMeshData(
     val mainBeamDirY: Float,
     val mainBeamDirZ: Float,
     val columns: Int,              // azimuth samples including the duplicated seam
+)
+
+data class RibbonMeshData(
+    val positions: FloatArray,      // 3 * vertexCount (x, y, z) in meters, Y-up
+    val triangleIndices: IntArray,  // 3 * triangleCount
+    val vertexCount: Int,
+    val triangleCount: Int,
+)
+
+data class PrincipalCutRibbons(
+    val ePlane: RibbonMeshData,
+    val hPlane: RibbonMeshData,
 )
 
 data class SimulationResult(

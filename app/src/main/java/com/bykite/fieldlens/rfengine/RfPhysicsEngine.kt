@@ -26,6 +26,7 @@ import kotlin.math.sqrt
  *   uz = sin(theta) * sin(phi)
  */
 object RfPhysicsEngine {
+    internal const val MIN_LOBE_RADIUS_METERS = 0.022f
     private const val TWO_PI = 2.0 * PI
     private const val DEG_TO_RAD = PI / 180.0
     private const val RAD_TO_DEG = 180.0 / PI
@@ -278,6 +279,9 @@ object RfPhysicsEngine {
         ISOTROPIC_MILD_VERTICAL,
         YAGI_DIPOLE,
     }
+
+    internal fun isPatchUpperHemi(params: SimulationParams): Boolean =
+        resolveElementPattern(params) == ElementPatternKind.PATCH_UPPER_HEMI
 
     private fun resolveElementPattern(params: SimulationParams): ElementPatternKind {
         if (params.customElements != null) return ElementPatternKind.PATCH_UPPER_HEMI
@@ -703,7 +707,7 @@ object RfPhysicsEngine {
      * Constructs orthonormal tangent vectors (eE, eH) at the actual main-beam peak p=(px,py,pz)
      * so BOTH principal polar cuts pass directly through the steered main beam.
      */
-    private fun buildPrincipalCutBasis(
+    internal fun buildPrincipalCutBasis(
         cutPhiRad: Double,
         px: Double,
         py: Double,
@@ -824,6 +828,27 @@ object RfPhysicsEngine {
         }
     }
 
+    internal fun lobeRadius(
+        normalizedLinear: Float,
+        relativeDb: Float,
+        scaleMode: ScaleMode,
+        dynamicRangeDb: Float,
+        maxRadiusMeters: Float,
+    ): Float {
+        val norm = when (scaleMode) {
+            ScaleMode.LOG_DB -> {
+                val dynRange = dynamicRangeDb.coerceIn(15f, 45f)
+                ((relativeDb + dynRange) / dynRange).coerceIn(0f, 1f)
+            }
+            ScaleMode.LINEAR_POWER -> normalizedLinear.coerceIn(0f, 1f)
+        }
+        return lobeRadius(norm, maxRadiusMeters)
+    }
+
+    // The mesh keeps dB in Double until its shared UV/color/radius weight is known.
+    private fun lobeRadius(norm: Float, maxRadiusMeters: Float): Float =
+        MIN_LOBE_RADIUS_METERS + norm * (maxRadiusMeters - MIN_LOBE_RADIUS_METERS)
+
     private fun buildLobeMesh(
         rows: Int,
         cols: Int,
@@ -844,7 +869,6 @@ object RfPhysicsEngine {
         val uvs = FloatArray(vertexCount * 2)
         val colors = FloatArray(vertexCount * 4)
 
-        val minR = 0.022f
         val dynRange = params.dynamicRangeDb.coerceIn(15f, 45f)
 
         // 1. Vertex Positions, UVs & Thermal Colors
@@ -860,7 +884,7 @@ object RfPhysicsEngine {
                     ScaleMode.LINEAR_POWER -> lin.toFloat()
                 }
 
-                val r = minR + norm * (maxRadiusMeters - minR)
+                val r = lobeRadius(norm, maxRadiusMeters)
                 val p3 = idx * 3
                 positions[p3] = (r * dirX[idx]).toFloat()
                 positions[p3 + 1] = (r * dirY[idx]).toFloat()

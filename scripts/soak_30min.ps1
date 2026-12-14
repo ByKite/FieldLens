@@ -72,6 +72,14 @@ do {
     Start-Sleep -Seconds 1
 } while ($true)
 Write-Log "Volume, console and analyzer ready"
+$ecsDeadline = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $ecsDeadline) {
+    if ((Test-Path $LogcatOut) -and ((Get-Content $LogcatOut -Encoding UTF8 -ErrorAction SilentlyContinue) -match "\s$InitialPid\s+\d+ E FieldLens3D: 3D Volumetric RF stage initialized")) {
+        Start-Sleep -Seconds 2
+        break
+    }
+    Start-Sleep -Milliseconds 500
+}
 Save-SpatialShot 'soak-00min-start.png'
 
 $Actions = @(

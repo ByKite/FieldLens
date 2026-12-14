@@ -49,11 +49,18 @@ private class VolumeSceneHolder {
 
     private lateinit var fieldMesh: MeshResource
     private lateinit var bounds: BoundingBox
+    private lateinit var overlayBounds: BoundingBox
     private lateinit var solid: ModelEntity
     private lateinit var wire: ModelEntity
     private var grid: ModelEntity? = null
     private var gridMesh: MeshResource? = null
     private var gridUvs = emptyList<Vector2>()
+    private var eCutEntity: ModelEntity? = null
+    private var hCutEntity: ModelEntity? = null
+    private var eCutMesh: MeshResource? = null
+    private var hCutMesh: MeshResource? = null
+    private var ghostEntity: ModelEntity? = null
+    private var ghostMesh: MeshResource? = null
     private lateinit var indices: List<Int>
     private lateinit var model: MeshModel
     private lateinit var dial: ModelEntity
@@ -62,12 +69,17 @@ private class VolumeSceneHolder {
     private lateinit var dipole: ModelEntity
     private lateinit var pad: MeshResource
     private lateinit var copper: PhysicallyBasedMaterial
+    private val phaseMaterials = mutableListOf<PhysicallyBasedMaterial>()
     private val pads = mutableListOf<ModelEntity>()
+    private val padMaterialBuckets = mutableListOf<Int>()
     private var lastMesh: LobeMeshData? = null
     private var lastGrid: LobeMeshData? = null
+    private var lastCutMesh: LobeMeshData? = null
+    private var lastGhostSource: LobeMeshData? = null
     private var lastElements = emptyList<AntennaElement>()
     private var lastPreset: ArrayPreset? = null
     private var lastStyle: RenderStyle? = null
+    private var lastPhaseColored: Boolean? = null
     var lastCamera = -1L
     var rotated by mutableStateOf(false)
 
@@ -90,7 +102,7 @@ private class VolumeSceneHolder {
             normals = Vector3.fromFloatArray(data.normals), uv0 = Vector2.fromFloatArray(data.uvs))
     }
 
-    fun create(result: SimulationResult, add: (Entity) -> Unit) {
+    fun create(result: SimulationResult, showPhaseColors: Boolean, add: (Entity) -> Unit) {
         val scene = Entity().apply {
             components.set(TransformComponent(Vector3(0f, -.11f, 0f), EulerAngles(0f, 0f, 0f), uniform(STAGE_SCALE)))
         }
@@ -99,6 +111,7 @@ private class VolumeSceneHolder {
         val data = result.mesh
         val r = data.maxRadiusMeters
         bounds = BoundingBox(uniform(-r), uniform(r))
+        overlayBounds = BoundingBox(uniform(-(r + .03f)), uniform(r + .03f))
         model = fieldModel(data)
         fieldMesh = MeshResource.createWithMeshModel(model, bounds, "rf_lobe_mesh").apply {
             toGlobal()
@@ -108,12 +121,12 @@ private class VolumeSceneHolder {
         val thermal = thermalTexture().also { textures.add(it) }
         val ceramic = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
             materials.add(this)
-            setBaseColor(Color4(.78f, .85f, .94f, 1f))
+            setBaseColor(Color4(.92f, .96f, 1f, 1f))
             setBaseColorTexture(thermal)
-            setEmissiveColor(Color4(.19f, .19f, .19f, 1f))
+            setEmissiveColor(Color4(.24f, .24f, .24f, 1f))
             setEmissiveTexture(thermal)
-            setRoughness(.4f)
-            setMetallic(.04f)
+            setRoughness(.32f)
+            setMetallic(.08f)
             setCullingMode(MaterialCullingMode.NONE)
         }
         solid = scene.part(fieldMesh, ceramic)
@@ -130,11 +143,14 @@ private class VolumeSceneHolder {
         val dialMaterial = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
             materials.add(this)
             setBaseColor(Color4(.055f, .33f, .46f, 1f))
-            setOpacity(.82f)
+            setOpacity(.72f)
             setCullingMode(MaterialCullingMode.NONE)
+            setDepthWrite(false)
         }
-        val dialMesh = MeshResource.createWithMeshModel(referenceDial(r * .79f), bounds, "rf_local_dial")
-        meshes.add(dialMesh)
+        val dialMesh = MeshResource.createWithMeshModel(referenceDial(r * .79f), overlayBounds, "rf_local_dial").apply {
+            toGlobal()
+            meshes.add(this)
+        }
         dial = scene.part(dialMesh, dialMaterial)
 
         arrow = Entity().apply { components.set(TransformComponent()) }
@@ -144,20 +160,20 @@ private class VolumeSceneHolder {
             materials.add(this)
             setBaseColor(Color4(.025f, .51f, .66f, 1f))
         }
-        val shaft = MeshResource.createCylinder(.04f, .0032f).also { meshes.add(it) }
-        val tip = MeshResource.createCone(.021f, .009f).also { meshes.add(it) }
+        val shaft = MeshResource.createCylinder(.04f, .0032f).apply { toGlobal(); meshes.add(this) }
+        val tip = MeshResource.createCone(.021f, .009f).apply { toGlobal(); meshes.add(this) }
         arrow.part(shaft, pointer, atHeight(r + .01f))
         arrow.part(tip, pointer, atHeight(r + .039f))
         orientArrow(data)
 
         val pcb = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
             materials.add(this)
-            setBaseColor(Color4(.105f, .22f, .30f, 1f))
-            setEmissiveColor(Color4(.025f, .065f, .085f, 1f))
-            setMetallic(.35f)
-            setRoughness(.52f)
+            setBaseColor(Color4(.09f, .19f, .27f, 1f))
+            setEmissiveColor(Color4(.02f, .055f, .075f, 1f))
+            setMetallic(.38f)
+            setRoughness(.48f)
         }
-        val plate = MeshResource.createBox(Vector3(.2f, .006f, .2f), .002f).also { meshes.add(it) }
+        val plate = MeshResource.createBox(Vector3(.2f, .006f, .2f), .002f).apply { toGlobal(); meshes.add(this) }
         substrate = scene.part(plate, pcb, atHeight(-.003f))
         copper = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
             toGlobal()
@@ -167,19 +183,31 @@ private class VolumeSceneHolder {
             setMetallic(.56f)
             setRoughness(.36f)
         }
-        val rod = MeshResource.createCylinder(.19f, .0055f).also { meshes.add(it) }
+        for (bucket in 0 until FieldOverlayGeometry.PHASE_BUCKET_COUNT) {
+            val rgb = FieldOverlayGeometry.phaseBucketColorRgb(bucket)
+            val mat = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+                toGlobal()
+                materials.add(this)
+                setBaseColor(Color4(rgb[0], rgb[1], rgb[2], 1f))
+                setEmissiveColor(Color4(rgb[0] * .28f, rgb[1] * .28f, rgb[2] * .28f, 1f))
+                setMetallic(.38f)
+                setRoughness(.32f)
+            }
+            phaseMaterials.add(mat)
+        }
+        val rod = MeshResource.createCylinder(.19f, .0055f).apply { toGlobal(); meshes.add(this) }
         dipole = scene.part(rod, copper)
         pad = MeshResource.createBox(uniform(.02f), .002f).apply { toGlobal(); meshes.add(this) }
         ensureCapacity(64)
-        updateArray(result)
+        updateArray(result, showPhaseColors)
 
         val key = Entity().apply {
             components.set(TransformComponent(Vector3(.6f, .9f, .8f), EulerAngles(-45f, 32f, 0f), uniform(1f)))
-            components.set(DirectionalLightComponent(Color4(1f, .98f, .93f, 1f), 1.35f))
+            components.set(DirectionalLightComponent(Color4(1f, .98f, .94f, 1f), 1.42f))
         }
         val rim = Entity().apply {
-            components.set(TransformComponent(Vector3(-.65f, .5f, -.65f), EulerAngles(0f, 0f, 0f), uniform(1f)))
-            components.set(PointLightComponent(Color4(.4f, .76f, 1f, 1f), 1.5f, 2.4f))
+            components.set(TransformComponent(Vector3(-.65f, .55f, -.65f), EulerAngles(0f, 0f, 0f), uniform(1f)))
+            components.set(PointLightComponent(Color4(.45f, .80f, 1f, 1f), 1.85f, 2.5f))
         }
         entities.add(key)
         entities.add(rim)
@@ -208,15 +236,21 @@ private class VolumeSceneHolder {
 
     private fun ensureCapacity(count: Int) {
         val scene = checkNotNull(root)
-        while (pads.size < count) pads.add(scene.part(pad, copper).apply { enabled = false })
+        while (pads.size < count) {
+            pads.add(scene.part(pad, copper).apply { enabled = false })
+            padMaterialBuckets.add(-1)
+        }
     }
 
-    private fun updateArray(result: SimulationResult) {
+    private fun updateArray(result: SimulationResult, showPhaseColors: Boolean) {
         val preset = result.params.preset.takeIf { result.params.customElements == null }
         val elements = result.elements
-        if (lastPreset == preset && sameElementLayout(lastElements, elements)) return
+        if (lastPreset == preset && lastPhaseColored == showPhaseColors &&
+            sameElementLayout(lastElements, elements, checkPhase = showPhaseColors)
+        ) return
         val single = preset == ArrayPreset.HALF_WAVE_DIPOLE
         val yagi = preset == ArrayPreset.YAGI_4EL
+        val colorByPhase = showPhaseColors && !single && !yagi
         dipole.enabled = single
         substrate.enabled = !single && !yagi && preset != null
         val fit = ArrayFootprint(elements)
@@ -233,9 +267,16 @@ private class VolumeSceneHolder {
                 setPosition(Vector3(e.xLambda * fit.scale, e.yLambda * fit.scale + if (yagi) 0f else height / 2, e.zLambda * fit.scale))
                 setScaleVector(Vector3(side / .02f, if (yagi) 5f else height / .02f, side / .02f))
             }
+            val bucket = if (colorByPhase) FieldOverlayGeometry.phaseBucketIndex(e.phaseRad) else -1
+            if (padMaterialBuckets[i] != bucket) {
+                val targetMat = if (bucket >= 0) phaseMaterials[bucket] else copper
+                entity.components.get<ModelComponent>()?.materials?.set(0, targetMat)
+                padMaterialBuckets[i] = bucket
+            }
         }
         lastPreset = preset
         lastElements = elements
+        lastPhaseColored = showPhaseColors
     }
 
     private fun updateGrid(data: LobeMeshData) {
@@ -247,7 +288,10 @@ private class VolumeSceneHolder {
         val overlay = MeshModel(positions = model.positions, triangleIndices = indices, normals = model.normals, uv0 = gridUvs)
         val existing = gridMesh
         if (existing == null) {
-            val mesh = MeshResource.createWithMeshModel(overlay, bounds, "rf_graticule").also { meshes.add(it) }
+            val mesh = MeshResource.createWithMeshModel(overlay, bounds, "rf_graticule").apply {
+                toGlobal()
+                meshes.add(this)
+            }
             val texture = graticuleTexture().also { textures.add(it) }
             val ink = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
                 materials.add(this)
@@ -265,14 +309,91 @@ private class VolumeSceneHolder {
         lastGrid = data
     }
 
+    private fun updateCutPlanes(result: SimulationResult) {
+        val data = result.mesh
+        if (data === lastCutMesh) return
+        val ribbons = FieldOverlayGeometry.buildPrincipalCutRibbons(result)
+        if (ribbons.ePlane.vertexCount == 0 || ribbons.hPlane.vertexCount == 0) return
+        val eModel = ribbonModel(ribbons.ePlane)
+        val hModel = ribbonModel(ribbons.hPlane)
+        val existingE = eCutMesh
+        val existingH = hCutMesh
+        if (existingE == null || existingH == null) {
+            val scene = checkNotNull(root)
+            val eMesh = MeshResource.createWithMeshModel(eModel, overlayBounds, "rf_e_plane_cut").apply {
+                toGlobal()
+                meshes.add(this)
+            }
+            val hMesh = MeshResource.createWithMeshModel(hModel, overlayBounds, "rf_h_plane_cut").apply {
+                toGlobal()
+                meshes.add(this)
+            }
+            val eMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                toGlobal()
+                materials.add(this)
+                setBaseColor(Color4(.263f, .851f, 1f, 1f))
+                setOpacity(.92f)
+                setCullingMode(MaterialCullingMode.NONE)
+                setDepthWrite(false)
+            }
+            val hMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                toGlobal()
+                materials.add(this)
+                setBaseColor(Color4(1f, .737f, .341f, 1f))
+                setOpacity(.90f)
+                setCullingMode(MaterialCullingMode.NONE)
+                setDepthWrite(false)
+            }
+            eCutEntity = scene.part(eMesh, eMat)
+            hCutEntity = scene.part(hMesh, hMat)
+            eCutMesh = eMesh
+            hCutMesh = hMesh
+        } else {
+            check(existingE.replaceWithMeshModel(eModel, overlayBounds)) { "E-plane cut upload failed" }
+            check(existingH.replaceWithMeshModel(hModel, overlayBounds)) { "H-plane cut upload failed" }
+        }
+        lastCutMesh = data
+    }
+
+    private fun updateGhost(reference: SimulationResult) {
+        val refMesh = reference.mesh
+        if (refMesh === lastGhostSource) return
+        val ghostData = FieldOverlayGeometry.buildReferenceGhostMesh(refMesh)
+        if (ghostData.vertexCount == 0 || ghostData.triangleCount == 0) return
+        val ghostModel = ribbonModel(ghostData)
+        val existing = ghostMesh
+        if (existing == null) {
+            val mesh = MeshResource.createWithMeshModel(ghostModel, overlayBounds, "rf_reference_ghost").apply {
+                toGlobal()
+                meshes.add(this)
+            }
+            val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                toGlobal()
+                materials.add(this)
+                setBaseColor(Color4(.88f, .96f, 1f, 1f))
+                setOpacity(.44f)
+                setCullingMode(MaterialCullingMode.NONE)
+                setDepthWrite(false)
+            }
+            ghostEntity = checkNotNull(root).part(mesh, mat)
+            ghostMesh = mesh
+        } else {
+            check(existing.replaceWithMeshModel(ghostModel, overlayBounds)) { "Reference ghost upload failed" }
+        }
+        lastGhostSource = refMesh
+    }
+
     fun update(state: FieldLensUiState) {
         val data = state.result.mesh
-        if (lastMesh !== data) {
+        val meshChanged = lastMesh !== data
+        if (meshChanged) {
             model = fieldModel(data)
             check(fieldMesh.replaceWithMeshModel(model, bounds)) { "Surface upload failed" }
             orientArrow(data)
-            updateArray(state.result)
             lastMesh = data
+        }
+        if (meshChanged || lastPhaseColored != state.showPhaseColors) {
+            updateArray(state.result, state.showPhaseColors)
         }
         val style = state.params.renderStyle
         if (style == RenderStyle.SOLID_WIRE) updateGrid(data)
@@ -282,6 +403,21 @@ private class VolumeSceneHolder {
             grid?.components?.get(ModelComponent::class.java)?.isVisible = style == RenderStyle.SOLID_WIRE
             lastStyle = style
         }
+        if (state.showCutPlanes) updateCutPlanes(state.result)
+        eCutEntity?.enabled = state.showCutPlanes
+        hCutEntity?.enabled = state.showCutPlanes
+
+        val ref = state.reference
+        if (state.showReferenceGhost && ref != null && ref.mesh !== data &&
+            ref.params.scaleMode == state.params.scaleMode &&
+            ref.params.dynamicRangeDb == state.params.dynamicRangeDb
+        ) {
+            updateGhost(ref)
+            ghostEntity?.enabled = true
+        } else {
+            ghostEntity?.enabled = false
+        }
+
         dial.enabled = state.showCutRings
         arrow.enabled = lastPreset != ArrayPreset.HALF_WAVE_DIPOLE
         badge?.enabled = state.showFloatingBadge
@@ -309,6 +445,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
     val state by FieldLensStore.uiState.collectAsState()
     val context = LocalContext.current
     val holder = remember { VolumeSceneHolder() }
+    var sceneReady by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     val preset = state.params.preset.takeIf { state.params.customElements == null }
     // A rotated lobe can point straight through the near face of the volume.
@@ -325,15 +462,15 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
     }
     Box(modifier) {
         SpatialView(
-            modifier = Modifier.pointerInput(Unit) {
+            modifier = Modifier.pointerInput(sceneReady) {
                 detectSpatialDragGesture(
-                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) },
+                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) } ?: TargetEntity.any(),
                     context = context, onDragEnd = {},
                     onDrag = { if (!scaling) drag += it.dragAmount },
                 )
-            }.pointerInput(Unit) {
+            }.pointerInput(sceneReady) {
                 detectSpatialScaleGesture(
-                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) },
+                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) } ?: TargetEntity.any(),
                     context = context,
                     onScaleStart = { scaling = true; drag = Offset3D.Zero },
                     onScaleEnd = { scaling = false },
@@ -345,7 +482,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
             },
             initial = { content, attachments ->
                 try {
-                    holder.create(state.result) { content.addEntity(it) }
+                    holder.create(state.result, state.showPhaseColors) { content.addEntity(it) }
                     holder.badge = attachments.entity(BADGE)?.apply {
                         components.get<TransformComponent>()?.apply {
                             setPosition(Vector3(0f, .495f, .49f))
@@ -354,6 +491,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                         content.addEntity(this)
                     }
                     holder.update(state)
+                    sceneReady = true
                     Log.e(TAG, "3D Volumetric RF stage initialized: verts=${state.result.mesh.vertexCount}, elements=${state.result.elements.size}")
                 } catch (e: Exception) {
                     Log.e(TAG, "FATAL initializing RfVolumeStage", e)
@@ -424,8 +562,9 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                         Key(if (view == VolumeCameraPreset.ISO) "复位" else view.titleZh,
                             active = !holder.rotated && state.cameraPreset == view) { FieldLensStore.setCameraPreset(view) }
                     }
-                    Key("坐标环", active = state.showCutRings) { FieldLensStore.toggleCutRings() }
-                    Key("读数", active = state.showFloatingBadge) { FieldLensStore.toggleFloatingBadge() }
+                    Spacer(Modifier.width(6.dp))
+                    Key("E/H 切面", active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
+                    Key("残影", active = state.showReferenceGhost) { FieldLensStore.toggleReferenceGhost() }
                 }
                 Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
                     val db = state.params.scaleMode == ScaleMode.LOG_DB
@@ -434,9 +573,10 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                     }
                     Label(if (db) "-${state.params.dynamicRangeDb.fmt(0)}" else "0", Ink.soft, Type.small, mono = true)
                     val ramp = remember { Brush.horizontalGradient(spectrum) }
-                    Spacer(Modifier.width(180.dp).height(12.dp).background(ramp))
+                    Spacer(Modifier.width(156.dp).height(12.dp).background(ramp))
                     Label(if (db) "0 dB" else "1.0", Ink.white, Type.small, mono = true)
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Key("相位色", active = state.showPhaseColors) { FieldLensStore.togglePhaseColors() }
                     WindowKey(Instrument.CONTROLS)
                     WindowKey(Instrument.ANALYZER)
                     WindowKey(Instrument.LAB)
@@ -468,6 +608,13 @@ private fun Telemetry(state: FieldLensUiState) {
         if (m.hasGratingLobe) Label("出现栅瓣", Ink.fault, Type.body, strong = true)
         else if (state.reference != null && !state.params.isDipole) {
             Label("ΔSLL ${(m.peakSidelobeDb - state.reference.metrics.peakSidelobeDb).delta()} dB", Ink.cyan, Type.body, mono = true)
+        }
+        val ref = state.reference
+        if (state.showReferenceGhost && ref != null && ref.mesh !== mesh &&
+            ref.params.scaleMode == state.params.scaleMode &&
+            ref.params.dynamicRangeDb == state.params.dynamicRangeDb
+        ) {
+            Label("3D 残影 A", Ink.amber, Type.small, strong = true)
         }
     }
 }

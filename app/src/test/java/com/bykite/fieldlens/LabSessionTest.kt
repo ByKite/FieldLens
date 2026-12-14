@@ -3,6 +3,7 @@ package com.bykite.fieldlens
 import com.bykite.fieldlens.rfengine.ArrayPreset
 import com.bykite.fieldlens.rfengine.RenderStyle
 import com.bykite.fieldlens.rfengine.RfPhysicsEngine
+import com.bykite.fieldlens.rfengine.ScaleMode
 import com.bykite.fieldlens.rfengine.WindowFunction
 import com.bykite.fieldlens.spatial.sameElementLayout
 import kotlinx.coroutines.CompletableDeferred
@@ -116,5 +117,108 @@ class LabSessionTest {
         val custom = state.first { it.params.customElements != null }
         assertNull(custom.activeChallengeIndex)
         assertNull(custom.challengeEvaluation)
+    }
+
+    @Test
+    fun demoTourRunsFourActsAndLeavesReferenceComparisonActive() = sessionTest {
+        val session = LabSession(this, tourStepDelayMs = 20L)
+        val state = session.uiState
+        session.startDemoTour()
+        val act2 = state.first { it.demoTourStep == 2 && it.result.metrics.hasGratingLobe }
+        assertNotNull(act2.reference)
+        assertEquals(1.20f, act2.params.spacingLambda, 0.001f)
+        val finished = state.first { it.demoTourStep == null && it.params.windowFunction == WindowFunction.CHEBYSHEV }
+        assertNull(finished.demoTourCaption)
+        assertNotNull(finished.reference)
+        assertFalse(finished.result.metrics.hasGratingLobe)
+        assertTrue(finished.result.metrics.peakSidelobeDb < finished.reference!!.metrics.peakSidelobeDb - 5f)
+    }
+
+    @Test
+    fun manualEditCancelsDemoTourImmediately() = sessionTest {
+        val session = LabSession(this, tourStepDelayMs = 2_000L)
+        val state = session.uiState
+        session.startDemoTour()
+        state.first { it.demoTourStep == 1 && it.reference != null }
+        session.updateParams { it.copy(steerThetaDeg = 32f) }
+        val manual = state.first { it.params.steerThetaDeg == 32f }
+        assertNull(manual.demoTourStep)
+        assertNull(manual.demoTourCaption)
+    }
+
+    @Test
+    fun overlayTogglesDynamicRangeAndPhaseAwareLayoutComparisonWork() = sessionTest {
+        val session = LabSession(this)
+        val state = session.uiState
+        val before = state.value.result
+        assertTrue(state.value.showCutPlanes)
+        assertTrue(state.value.showReferenceGhost)
+        assertTrue(state.value.showPhaseColors)
+        session.toggleCutPlanes()
+        session.toggleReferenceGhost()
+        session.togglePhaseColors()
+        assertFalse(state.value.showCutPlanes)
+        assertFalse(state.value.showReferenceGhost)
+        assertFalse(state.value.showPhaseColors)
+        session.setDynamicRangeDb(40f)
+        val zoomed = state.first { it.params.dynamicRangeDb == 40f }
+        assertEquals(40f, zoomed.params.dynamicRangeDb, 0f)
+        session.setDynamicRangeDb(99f)
+        assertEquals(45f, state.first { it.params.dynamicRangeDb == 45f }.params.dynamicRangeDb, 0f)
+        session.updateParams { it.copy(steerThetaDeg = 35f) }
+        val steered = state.first { it.params.steerThetaDeg == 35f }
+        assertTrue(sameElementLayout(before.elements, steered.result.elements, checkPhase = false))
+        assertFalse(sameElementLayout(before.elements, steered.result.elements, checkPhase = true))
+    }
+
+    @Test
+    fun scaleOrDynamicRangeChangeCancelsDemoTourAndIgnoresNonFiniteDb() = sessionTest {
+        val session = LabSession(this, tourStepDelayMs = 2_000L)
+        val state = session.uiState
+        session.startDemoTour()
+        state.first { it.demoTourStep == 1 && it.reference != null }
+        session.setScaleMode(ScaleMode.LINEAR_POWER)
+        val linear = state.first { it.params.scaleMode == ScaleMode.LINEAR_POWER }
+        assertNull(linear.demoTourStep)
+        assertNull(linear.demoTourCaption)
+        session.startDemoTour()
+        state.first { it.demoTourStep == 1 && it.reference != null }
+        session.setDynamicRangeDb(40f)
+        val zoomed = state.first { it.params.dynamicRangeDb == 40f }
+        assertNull(zoomed.demoTourStep)
+        assertNull(zoomed.demoTourCaption)
+        session.setDynamicRangeDb(Float.NaN)
+        session.setDynamicRangeDb(Float.POSITIVE_INFINITY)
+        assertEquals(40f, state.value.params.dynamicRangeDb, 0f)
+    }
+
+    @Test
+    fun pinnedReferenceResyncs3dScaleWhenScaleModeOrDynamicRangeChanges() = sessionTest {
+        val session = LabSession(this)
+        val state = session.uiState
+        session.toggleReference()
+        assertNotNull(state.value.reference)
+        // Changing scale while A == B keeps reference.mesh === result.mesh (no false ghost).
+        session.setDynamicRangeDb(40f)
+        val sameAt40 = state.first { it.params.dynamicRangeDb == 40f }
+        assertNotNull(sameAt40.reference)
+        assertSame(sameAt40.result.mesh, sameAt40.reference!!.mesh)
+        assertEquals(40f, sameAt40.reference!!.params.dynamicRangeDb, 0f)
+        // Diverge B from A, then switch to linear scale: reference must re-solve in LINEAR_POWER too.
+        session.updateParams { it.copy(windowFunction = WindowFunction.CHEBYSHEV) }
+        state.first { it.params.windowFunction == WindowFunction.CHEBYSHEV }
+        session.setScaleMode(ScaleMode.LINEAR_POWER)
+        val divergedLinear = state.first { it.params.scaleMode == ScaleMode.LINEAR_POWER }
+        val ref = divergedLinear.reference
+        assertNotNull(ref)
+        assertNotSame(divergedLinear.result.mesh, ref!!.mesh)
+        assertEquals(ScaleMode.LINEAR_POWER, ref.params.scaleMode)
+        assertEquals(WindowFunction.UNIFORM, ref.params.windowFunction)
+        assertEquals(40f, ref.params.dynamicRangeDb, 0f)
+        // Restoring A preserves LINEAR_POWER + 40 dB and reuses the synced reference mesh.
+        session.restoreReference()
+        val restored = state.first { it.params.windowFunction == WindowFunction.UNIFORM }
+        assertSame(ref.mesh, restored.result.mesh)
+        assertEquals(ScaleMode.LINEAR_POWER, restored.params.scaleMode)
     }
 }

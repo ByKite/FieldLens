@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -41,11 +42,16 @@ data class FieldLensUiState(
     val reference: SimulationResult? = null,
     val autoSweepEnabled: Boolean = false,
     val showCutRings: Boolean = true,
+    val showCutPlanes: Boolean = true,
+    val showReferenceGhost: Boolean = true,
+    val showPhaseColors: Boolean = true,
     val showFloatingBadge: Boolean = true,
     val cameraPreset: VolumeCameraPreset = VolumeCameraPreset.ISO,
     val cameraPresetRevision: Long = 0L,
     val activeChallengeIndex: Int? = null,
     val challengeEvaluation: ChallengeEvaluation? = null,
+    val demoTourStep: Int? = null,
+    val demoTourCaption: String? = null,
     val statusMessage: String? = null,
     val comparison: String? = null,
     val simulationCount: Long = 1L,
@@ -60,6 +66,7 @@ val FieldLensStore by lazy { LabSession(CoroutineScope(SupervisorJob() + Dispatc
 /** UI events and publication run on one dispatcher. Only the solver runs off-thread. */
 class LabSession internal constructor(
     private val scope: CoroutineScope,
+    private val tourStepDelayMs: Long = 3_600L,
     private val solve: (SimulationParams) -> SimulationResult = { RfPhysicsEngine.simulate(it) },
 ) {
     private data class Experiment(val params: SimulationParams, val challenge: Int? = null, val sweep: Boolean = false)
@@ -75,6 +82,7 @@ class LabSession internal constructor(
     val challenges: List<GuidedChallenge> get() = RfAdvisorEngine.challenges
 
     private var sweepJob: Job? = null
+    private var tourJob: Job? = null
     private var sweepPhaseRad: Double = 0.0
     private val startTimeNs = System.nanoTime()
 
@@ -85,15 +93,28 @@ class LabSession internal constructor(
                 val p = request.params
                 if (before.params == p && before.activeChallengeIndex == request.challenge) return@collect
                 val renderOnly = before.params.sameField(p)
-                val cached = if (renderOnly) before.result else before.reference?.takeIf { it.params.sameField(p) }
+                val refBefore = before.reference
+                val refTarget = refBefore?.params?.takeIf {
+                    it.scaleMode != p.scaleMode || it.dynamicRangeDb != p.dynamicRangeDb
+                }?.copy(scaleMode = p.scaleMode, dynamicRangeDb = p.dynamicRangeDb)
+                val cached = if (renderOnly) before.result else refBefore?.takeIf { it.params.sameField(p) }
                 val field = cached ?: withContext(Dispatchers.Default) { solve(p) }
+                val resyncedRef = when {
+                    refTarget == null -> null
+                    refTarget.sameField(p) -> field
+                    else -> withContext(Dispatchers.Default) { solve(refTarget) }
+                }
                 // A material change during a solve can use that field; a new angle cannot.
                 val latest = requested.value
                 if (!p.sameField(latest.params)) return@collect
                 val result = if (field.params == latest.params) field else field.copy(params = latest.params)
                 val current = uiState.value
+                val nextRef = if (resyncedRef != null && current.reference === refBefore) {
+                    if (refTarget?.sameField(latest.params) == true) result else resyncedRef
+                } else current.reference
                 _uiState.value = current.copy(
                     result = result,
+                    reference = nextRef,
                     diagnostics = if (renderOnly) current.diagnostics else RfAdvisorEngine.diagnose(result),
                     comparison = when {
                         current.autoSweepEnabled || latest.challenge != current.activeChallengeIndex -> null
@@ -130,10 +151,15 @@ class LabSession internal constructor(
     }
 
     fun selectPreset(preset: ArrayPreset) {
+        stopDemoTour()
         stopAutoSweep()
         val current = requested.value.params
         val next = if (preset == initialParams.preset) {
-            initialParams.copy(scaleMode = current.scaleMode, renderStyle = current.renderStyle)
+            initialParams.copy(
+                scaleMode = current.scaleMode,
+                renderStyle = current.renderStyle,
+                dynamicRangeDb = current.dynamicRangeDb,
+            )
         } else current.copy(
             preset = preset,
             frequencyGhz = preset.defaultFreqGhz,
@@ -152,6 +178,7 @@ class LabSession internal constructor(
     }
 
     fun updateParams(transform: (SimulationParams) -> SimulationParams) {
+        stopDemoTour()
         stopAutoSweep()
         requested.update { it.copy(params = transform(it.params)) }
     }
@@ -178,10 +205,19 @@ class LabSession internal constructor(
     }
 
     fun setScaleMode(mode: ScaleMode) {
+        stopDemoTour()
         requested.update { it.copy(params = it.params.copy(scaleMode = mode)) }
     }
 
+    fun setDynamicRangeDb(db: Float) {
+        if (!db.isFinite()) return
+        stopDemoTour()
+        val clamped = db.coerceIn(15f, 45f)
+        requested.update { it.copy(params = it.params.copy(dynamicRangeDb = clamped)) }
+    }
+
     fun toggleReference() {
+        stopDemoTour()
         if (uiState.value.reference != null) {
             _uiState.update { it.copy(reference = null) }
             return
@@ -194,11 +230,29 @@ class LabSession internal constructor(
 
     fun restoreReference() {
         val reference = uiState.value.reference ?: return
-        updateParams { reference.params.copy(renderStyle = it.renderStyle) }
+        updateParams {
+            reference.params.copy(
+                renderStyle = it.renderStyle,
+                scaleMode = it.scaleMode,
+                dynamicRangeDb = it.dynamicRangeDb,
+            )
+        }
     }
 
     fun toggleCutRings() {
         _uiState.update { it.copy(showCutRings = !it.showCutRings) }
+    }
+
+    fun toggleCutPlanes() {
+        _uiState.update { it.copy(showCutPlanes = !it.showCutPlanes) }
+    }
+
+    fun toggleReferenceGhost() {
+        _uiState.update { it.copy(showReferenceGhost = !it.showReferenceGhost) }
+    }
+
+    fun togglePhaseColors() {
+        _uiState.update { it.copy(showPhaseColors = !it.showPhaseColors) }
     }
 
     fun toggleFloatingBadge() {
@@ -215,6 +269,99 @@ class LabSession internal constructor(
         }
     }
 
+    fun toggleDemoTour() {
+        if (_uiState.value.demoTourStep != null) stopDemoTour() else startDemoTour()
+    }
+
+    fun startDemoTour() {
+        stopAutoSweep()
+        tourJob?.cancel()
+        Log.e(TAG, "Guided 4-act demo tour started")
+        tourJob = scope.launch {
+            val base = initialParams.copy(
+                scaleMode = ScaleMode.LOG_DB,
+                renderStyle = requested.value.params.renderStyle,
+                dynamicRangeDb = requested.value.params.dynamicRangeDb,
+            )
+            // Act 1: 4x4 0.50λ Uniform at 18°/25°, lock Reference A with 3D E/H cut ribbons & phase wave
+            _uiState.update {
+                it.copy(
+                    reference = null,
+                    comparison = null,
+                    showCutPlanes = true,
+                    showReferenceGhost = true,
+                    showPhaseColors = true,
+                    demoTourStep = 1,
+                    demoTourCaption = "演示 1/4 · 锁定基准 A：4×4 均匀相控阵 (0.50λ)，青/琥珀丝带标出 3D E/H 切面",
+                    statusMessage = "自动演示 1/4：锁定参考 A",
+                )
+            }
+            requested.value = Experiment(base, challenge = null)
+            val step1 = uiState.first { it.params.sameField(base) && it.activeChallengeIndex == null }
+            _uiState.update { it.copy(reference = step1.result) }
+            delay(tourStepDelayMs)
+
+            // Act 2: Widen spacing to 1.20λ -> off-plane grating lobes erupt outside E/H cut ribbons
+            val gratingParams = base.copy(spacingLambda = 1.20f, renderStyle = requested.value.params.renderStyle)
+            _uiState.update {
+                it.copy(
+                    demoTourStep = 2,
+                    demoTourCaption = "演示 2/4 · 栅瓣爆发 (1.20λ)：多个离面栅瓣刺出 E/H 切面之外，教学近似 VSWR 升至 1.35",
+                    statusMessage = "自动演示 2/4：观察离面栅瓣",
+                )
+            }
+            requested.value = Experiment(gratingParams, challenge = null)
+            uiState.first { it.params.sameField(gratingParams) }
+            delay(tourStepDelayMs)
+
+            // Act 3: Converge spacing back to 0.50λ -> grating lobes vanish cleanly
+            val fixedParams = base.copy(spacingLambda = 0.50f, renderStyle = requested.value.params.renderStyle)
+            _uiState.update {
+                it.copy(
+                    demoTourStep = 3,
+                    demoTourCaption = "演示 3/4 · 消除栅瓣 (0.50λ)：虚假主瓣收敛，端口教学近似驻波比回到 1.09",
+                    statusMessage = "自动演示 3/4：收敛间距消栅瓣",
+                )
+            }
+            requested.value = Experiment(fixedParams, challenge = null)
+            uiState.first { it.params.sameField(fixedParams) }
+            delay(tourStepDelayMs)
+
+            // Act 4: Switch to Dolph-Chebyshev -> 3D Reference A ghost reveals sidelobe drop & main-lobe broadening
+            val chebParams = fixedParams.copy(windowFunction = WindowFunction.CHEBYSHEV, renderStyle = requested.value.params.renderStyle)
+            _uiState.update {
+                it.copy(
+                    demoTourStep = 4,
+                    demoTourCaption = "演示 4/4 · 切比雪夫加权：在 3D 参考 A 残影内直视旁瓣压低 10.1 dB、主瓣微展",
+                    statusMessage = "自动演示 4/4：3D 残影对照压旁瓣",
+                )
+            }
+            requested.value = Experiment(chebParams, challenge = null)
+            uiState.first { it.params.sameField(chebParams) }
+            delay(tourStepDelayMs)
+
+            _uiState.update {
+                it.copy(
+                    demoTourStep = null,
+                    demoTourCaption = null,
+                    statusMessage = "自动演示完成：可拖动 3D 辐射场继续观察 A/B 残影对照",
+                )
+            }
+            tourJob = null
+            Log.e(TAG, "Guided 4-act demo tour completed")
+        }
+    }
+
+    fun stopDemoTour() {
+        val active = tourJob != null || _uiState.value.demoTourStep != null
+        tourJob?.cancel()
+        tourJob = null
+        if (active) {
+            _uiState.update { it.copy(demoTourStep = null, demoTourCaption = null, statusMessage = "自动演示已停止") }
+            Log.e(TAG, "Guided demo tour stopped")
+        }
+    }
+
     fun toggleAutoSweep() {
         if (_uiState.value.autoSweepEnabled) {
             stopAutoSweep()
@@ -224,6 +371,7 @@ class LabSession internal constructor(
     }
 
     fun startAutoSweep() {
+        stopDemoTour()
         val params = requested.value.params
         if (!params.preset.supportsSteering && params.customElements == null) {
             setStatus("当前天线为固定指向，切换至相控阵可启用电扫描")
@@ -265,6 +413,7 @@ class LabSession internal constructor(
 
     fun startChallenge(index: Int) {
         val ch = challenges.getOrNull(index) ?: return
+        stopDemoTour()
         stopAutoSweep()
         _uiState.update { it.copy(reference = null, comparison = null, statusMessage = "已载入挑战：${ch.titleZh}") }
         requested.value = Experiment(ch.initialParams, index)
@@ -280,6 +429,7 @@ class LabSession internal constructor(
         val parsed = RfAdvisorEngine.parseCustomArrayJson(json)
         return parsed.fold(
             onSuccess = { (name, elements) ->
+                stopDemoTour()
                 stopAutoSweep()
                 _uiState.update { it.copy(reference = null, comparison = null) }
                 val current = requested.value.params
@@ -288,6 +438,7 @@ class LabSession internal constructor(
                     customName = name,
                     scaleMode = current.scaleMode,
                     renderStyle = current.renderStyle,
+                    dynamicRangeDb = current.dynamicRangeDb,
                 ))
                 setStatus("已导入自定义阵列：$name (${elements.size} 振子)")
                 Log.e(TAG, "Custom JSON array imported (${elements.size} elements)")
