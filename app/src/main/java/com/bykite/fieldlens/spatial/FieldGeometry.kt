@@ -8,6 +8,9 @@ import com.bykite.fieldlens.rfengine.AntennaElement
 import com.bykite.fieldlens.rfengine.FieldOverlayGeometry
 import com.bykite.fieldlens.rfengine.LobeMeshData
 import com.bykite.fieldlens.rfengine.RibbonMeshData
+import com.bykite.fieldlens.rfengine.RfPhysicsEngine
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import com.bykite.fieldlens.ui.spectrum
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.TextureResource
@@ -15,8 +18,18 @@ import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
 import kotlin.math.*
 
-internal fun thermalTexture(): TextureResource {
-    val pixels = IntArray(spectrum.size * 4) { spectrum[it % spectrum.size].toArgb() }
+internal fun thermalTexture(contours: Boolean = false): TextureResource {
+    val pixels = IntArray(spectrum.size * 4) {
+        val i = it % spectrum.size
+        val base = spectrum[i]
+        if (!contours) base.toArgb() else {
+            // Seven 3 dB contours on the fixed 24 dB lesson scale, registered to texel centers.
+            val delta = i - (i * 8f / 255).roundToInt().coerceIn(1,7) * 255f / 8
+            val edge = (1f - abs(delta + 2.3f)/2.3f).coerceAtLeast(0f)
+            val line = (1f - abs(delta)/2.1f).coerceAtLeast(0f)
+            lerp(lerp(base, Color(0xff041336), edge*.58f), Color(0xffbcffff), line*(.34f + .58f*i/255)).toArgb()
+        }
+    }
     val bitmap = Bitmap.createBitmap(pixels, spectrum.size, 4, Bitmap.Config.ARGB_8888)
     return try { TextureResource.create(bitmap) } finally { bitmap.recycle() }
 }
@@ -83,6 +96,45 @@ internal fun referenceDial(radius: Float): MeshModel {
     return MeshModel(positions = points, triangleIndices = indices)
 }
 
+internal fun directionMark(sides: Int, inner: Float, outer: Float): MeshModel {
+    val points = ArrayList<Vector3>()
+    val indices = ArrayList<Int>()
+    for (i in 0 until sides) {
+        val a = 2.0 * PI * i / sides
+        for (r in listOf(inner, outer)) points.add(Vector3(r*sin(a).toFloat(),r*cos(a).toFloat(),0f))
+        val j = i * 2
+        val k = ((i + 1) % sides) * 2
+        indices.addAll(listOf(j,j+1,k,k,j+1,k+1))
+    }
+    return MeshModel(positions = points, triangleIndices = indices)
+}
+
+internal class SectionFan(val positions: FloatArray, val u: FloatArray, val triangles: IntArray)
+
+// Join the cut to the dB floor, leaving the model's artificial center radius unpainted.
+internal fun sectionFan(ribbon: RibbonMeshData, maxRadius: Float): SectionFan {
+    val n = ribbon.vertexCount / 4
+    val xyz = FloatArray(6*n)
+    val u = FloatArray(2*n) { .5f/256 }
+    val indices = IntArray(n*6)
+    val floor = RfPhysicsEngine.MIN_LOBE_RADIUS_METERS
+    for (i in 0 until n) {
+        var squared = 0f
+        for (k in 0..2) {
+            val j = i*12 + k
+            val x = (ribbon.positions[j] + ribbon.positions[j+3]) * .5f
+            xyz[3*i+k] = x
+            squared += x*x
+        }
+        val radius = sqrt(squared).coerceAtLeast(floor)
+        for (k in 0..2) xyz[3*(i+n)+k] = xyz[3*i+k]*floor/radius
+        u[i] = (.5f + 255f*((radius-floor)/(maxRadius-floor)).coerceIn(0f,1f))/256
+        val next = (i+1)%n
+        intArrayOf(i,i+n,next+n, i,next+n,next).copyInto(indices, i*6)
+    }
+    return SectionFan(xyz, u, indices)
+}
+
 internal fun ribbonModel(data: RibbonMeshData): MeshModel =
     MeshModel(positions = Vector3.fromFloatArray(data.positions), triangleIndices = data.triangleIndices.toList())
 
@@ -95,12 +147,12 @@ internal fun sameElementLayout(a: List<AntennaElement>, b: List<AntennaElement>,
             (!checkPhase || FieldOverlayGeometry.phaseBucketIndex(x.phaseRad) == FieldOverlayGeometry.phaseBucketIndex(y.phaseRad))
     }
 
-internal class ArrayFootprint(elements: List<AntennaElement>) {
+internal class ArrayFootprint(elements: List<AntennaElement>, fixedLessonScale: Boolean = false) {
     private val peak = elements.maxOf { it.amplitude }
     private val x = elements.maxOf { abs(it.xLambda) }
     private val z = elements.maxOf { abs(it.zLambda) }
     private val span = maxOf(x, z, elements.maxOf { abs(it.yLambda) }, .25f)
-    val scale = min(.112f / span, .22f)
+    val scale = if (fixedLessonScale) .112f / 1.35f else min(.112f / span, .22f)
     val width = 2f * x * scale + .036f
     val depth = 2f * z * scale + .036f
     val pad = when {

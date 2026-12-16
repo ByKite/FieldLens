@@ -9,10 +9,19 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 class PlanarFieldTest {
+    @Test
+    fun narrowPolarBeamUsesSolidAngleQuadrature() {
+        val p = SimulationParams(preset = ArrayPreset.PA_8X8_28G, spacingLambda = .67f)
+        // 160-point Gauss-Legendre on each hemisphere, 720 azimuths (verify_reference.py).
+        assertEquals(25.514965f, RfPhysicsEngine.simulate(p).metrics.directivityDbi, .02f)
+    }
+
     @Test
     fun planarGridAndCutsMatchDirectComplexSum() {
         val scans = listOf(
@@ -29,46 +38,21 @@ class PlanarFieldTest {
                     val params = scan.copy(preset = preset, windowFunction = window, scaleMode = ScaleMode.LINEAR_POWER)
                     val result = RfPhysicsEngine.simulate(params)
                     assertEquals(params.toString(), grating, result.metrics.hasGratingLobe)
-                    checkDirectGrid(result)
-
-                    // Replay the exact Float excitations through the arbitrary-array path.
-                    // Steering is already baked in; undo only the E-cut angle offset.
+                    val peakCorrectionDb = checkDirectGrid(result)
+                    // The custom path still normalizes at a mesh vertex; compare radiated power
+                    // after accounting for the refined peak, using the exact Float excitations.
                     val direct = RfPhysicsEngine.simulate(params.copy(customElements = result.elements, steerThetaDeg = 0f))
-                    assertEquals(direct.metrics.directivityDbi, result.metrics.directivityDbi, 1e-6f)
-                    assertEquals(direct.metrics.peakSidelobeDb, result.metrics.peakSidelobeDb, 1e-6f)
-                    assertEquals(direct.metrics.frontToBackDb, result.metrics.frontToBackDb, 1e-6f)
-                    assertEquals(direct.metrics.hpbwEPlaneDeg, result.metrics.hpbwEPlaneDeg, 0f)
-                    assertEquals(direct.metrics.hpbwHPlaneDeg, result.metrics.hpbwHPlaneDeg, 0f)
-                    for (deg in 0 until 360) {
-                        val e = (deg - params.steerThetaDeg.toInt() + 360) % 360
-                        checkSample(direct.ePlaneCut[e], result.ePlaneCut[deg])
-                        checkSample(direct.hPlaneCut[deg], result.hPlaneCut[deg])
-                    }
+                    assertEquals(direct.metrics.directivityDbi + peakCorrectionDb, result.metrics.directivityDbi, 4e-6f)
+                    assertEquals(direct.metrics.peakSidelobeDb - peakCorrectionDb, result.metrics.peakSidelobeDb, 4e-6f)
                 }
             }
         }
     }
 
-    private fun checkSample(expected: PolarSample, actual: PolarSample) {
-        val tolerance = maxOf(1e-13f, Math.ulp(expected.normalizedLinear))
-        assertEquals(expected.normalizedLinear, actual.normalizedLinear, tolerance)
-        assertEquals(expected.relativeDb, actual.relativeDb, 1e-6f)
-    }
-
-    private fun checkDirectGrid(result: SimulationResult) {
+    private fun checkDirectGrid(result: SimulationResult): Float {
         val mesh = result.mesh
         assertEquals(45 * 69, mesh.vertexCount)
-        val field = DoubleArray(mesh.vertexCount)
-        var peak = 0.0
-        var peakX = 0.0
-        var peakY = 0.0
-        var peakZ = 0.0
-        for (idx in field.indices) {
-            val theta = (idx / 69) * (PI / 44)
-            val phi = (idx % 69) * (2 * PI / 68)
-            val x = sin(theta) * cos(phi)
-            val y = cos(theta)
-            val z = sin(theta) * sin(phi)
+        fun direct(x: Double, y: Double, z: Double): Double {
             var re = 0.0
             var im = 0.0
             for (el in result.elements) {
@@ -76,21 +60,48 @@ class PlanarFieldTest {
                 re += el.amplitude * cos(phase)
                 im += el.amplitude * sin(phase)
             }
-            field[idx] = hypot(re, im) * if (y > 0) y.pow(0.85) else 0.08 * abs(y)
-            if (field[idx] > peak) {
-                peak = field[idx]
-                peakX = x
-                peakY = y
-                peakZ = z
-            }
+            return hypot(re, im) * if (y > 0) y.pow(0.85) else 0.08 * abs(y)
         }
-        assertEquals(peakX.toFloat(), mesh.mainBeamDirX, 0f)
-        assertEquals(peakY.toFloat(), mesh.mainBeamDirY, 0f)
-        assertEquals(peakZ.toFloat(), mesh.mainBeamDirZ, 0f)
+        val field = DoubleArray(mesh.vertexCount) { idx ->
+            val theta = (idx / 69) * (PI / 44)
+            val phi = (idx % 69) * (2 * PI / 68)
+            direct(sin(theta) * cos(phi), cos(theta), sin(theta) * sin(phi))
+        }
+        val dir = doubleArrayOf(mesh.mainBeamDirX.toDouble(), mesh.mainBeamDirY.toDouble(), mesh.mainBeamDirZ.toDouble())
+        val length = sqrt(dir.sumOf { it * it })
+        assertEquals(1.0, length, 1e-7)
+        val (x, y, z) = DoubleArray(3) { dir[it] / length }
+        val peak = direct(x, y, z)
+        val gridPeak = field.max()
+        assertTrue(peak >= gridPeak - 1e-6)
         for (idx in field.indices) {
             val rgba = RfPhysicsEngine.thermalColor((field[idx] / peak).toFloat())
-            for (c in rgba.indices) assertEquals(rgba[c], mesh.colors[idx * 4 + c], 1e-7f)
+            for (c in rgba.indices) assertEquals(rgba[c], mesh.colors[idx * 4 + c], 5e-7f)
         }
+        val back = -20 * log10(direct(-x, -y, -z) / peak)
+        assertEquals(back.toFloat().coerceIn(0f, 40f), result.metrics.frontToBackDb, 0.0002f)
+        val (e, h) = RfPhysicsEngine.buildPrincipalCutBasis(Math.toRadians(result.params.steerPhiDeg.toDouble()), x, y, z)
+        fun checkCut(cut: List<PolarSample>, axis: DoubleArray, offset: Int, width: Float) {
+            fun ratio(deg: Double): Double {
+                val c = cos(Math.toRadians(deg))
+                val s = sin(Math.toRadians(deg))
+                return direct(c * x + s * axis[0], c * y + s * axis[1], c * z + s * axis[2]) / peak
+            }
+            for ((i, sample) in cut.withIndex()) {
+                val linear = ratio((i - offset).toDouble())
+                assertEquals(linear.coerceAtMost(1.0).toFloat(), sample.normalizedLinear, 2e-6f)
+                assertEquals((20 * log10(linear)).coerceIn(-45.0, 0.0).toFloat(), sample.relativeDb, 0.003f)
+            }
+            fun halfWidth(sign: Int): Double {
+                var angle = 0.0
+                while (angle < 180 && ratio(sign * angle) >= sqrt(0.5)) angle += 0.02
+                return angle
+            }
+            assertEquals(halfWidth(-1) + halfWidth(1), width.toDouble(), 0.3)
+        }
+        checkCut(result.ePlaneCut, e, result.params.steerThetaDeg.toInt(), result.metrics.hpbwEPlaneDeg)
+        checkCut(result.hPlaneCut, h, 0, result.metrics.hpbwHPlaneDeg)
+        return (20 * log10(peak / gridPeak)).toFloat()
     }
 
     @Test

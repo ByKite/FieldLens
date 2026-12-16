@@ -27,6 +27,7 @@ private enum class Lab(val label: String) { DIAGNOSIS("实时诊断"), EXPERIMEN
 @Composable
 fun AdvisorWindow(modifier: Modifier = Modifier) {
     val state by FieldLensStore.uiState.collectAsState()
+    if (state.result.lesson != null) return LessonTheory(state, modifier)
     var tab by remember { mutableStateOf(if (state.activeChallengeIndex == null) Lab.DIAGNOSIS else Lab.EXPERIMENT) }
     Panel(modifier) {
         Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
@@ -65,12 +66,12 @@ private fun Diagnostics(state: FieldLensUiState) {
                 "grating_lobe" -> "出现栅瓣"
                 "high_sidelobe" -> "旁瓣电平偏高"
                 "large_scan_angle" -> "大角度扫描"
-                "vswr_mismatch" -> "端口失配"
+                "vswr_mismatch" -> "匹配示例"
                 else -> "当前没有调参建议"
             }, color, Type.title, strong = true)
             Label(when (d.id) {
-                "grating_lobe" -> "阵元相隔过远，多个方向满足同相叠加条件。先缩短间距，再考虑加权。保守参考 ${m.gratingLobeMarginLambda.fmt(2)}λ 并非判定阈值。"
-                "large_scan_angle" -> "大角度电扫让有效口径变小，主瓣可能展宽。减小俯仰角后核对 E 面宽度和教学近似 VSWR。"
+                "grating_lobe" -> if (m.gratingAtHorizon) "副本中心与可见圆相切。贴片单元在地平线响应为零，仍需检查附近方向。" else "阵元相隔过远，多个方向满足同相叠加条件。先缩短间距，再考虑加权。保守参考 ${m.gratingLobeMarginLambda.fmt(2)}λ 并非判定阈值。"
+                "large_scan_angle" -> "大角度电扫让有效口径变小，主瓣可能展宽。减小俯仰角后核对 第一剖面宽度和方向性。"
                 "rf_healthy" -> when {
                     p.isDipole -> "半波振子沿轴向辐射为零，水平面全向。此处不报告独立旁瓣。"
                     state.reference != null && p.windowFunction != state.reference.params.windowFunction ->
@@ -85,13 +86,13 @@ private fun Diagnostics(state: FieldLensUiState) {
         Column(Modifier.width(328.dp).background(Ink.canvas, wellShape).padding(14.dp), gap) {
             Label(when (d.id) {
                 "grating_lobe" -> "间距   ${p.spacingLambda.fmt(2)}λ → ${target!!.spacingLambda.fmt(2)}λ"
-                "high_sidelobe" -> "SLL   ${m.peakSidelobeDb.fmt()} dB"
+                "high_sidelobe" -> "次峰   ${m.peakSidelobeDb.fmt()} dB"
                 "large_scan_angle" -> "θ₀   ${p.steerThetaDeg.fmt(0)}° → ${target!!.steerThetaDeg.fmt(0)}°"
-                "vswr_mismatch" -> "VSWR   ${m.activeVswr.fmt(2)} → 0.50λ"
+                "vswr_mismatch" -> "VSWR   ${m.activeVswr.fmt(2)} · 示例"
                 else -> "D₀   ${m.directivityDbi.fmt()} dBi"
             }, Ink.white, Type.section, mono = true)
-            Label("E 宽 ${m.hpbwEPlaneDeg.fmt(0)}°   H 宽 ${m.hpbwHPlaneDeg.fmt(0)}°", Ink.soft, Type.body, mono = true)
-            Label("VSWR ${m.activeVswr.fmt(2)} · 教学近似", Ink.soft, Type.label)
+            Label("Ⅰ 宽 ${m.hpbwEPlaneDeg.fmt(0)}°   Ⅱ 宽 ${m.hpbwHPlaneDeg.fmt(0)}°", Ink.soft, Type.body, mono = true)
+            Label("全空间次峰为采样估计", Ink.soft, Type.label)
             if (d.actionLabelZh != null) {
                 Key(d.actionLabelZh, Modifier.fillMaxWidth(), primary = true) { FieldLensStore.applyDiagnosticFix(d) }
             } else if (state.reference != null) {
@@ -118,7 +119,7 @@ private fun Challenges(state: FieldLensUiState) {
                     Key("开始实验 ${lesson.index}") { FieldLensStore.startChallenge(i) }
                 }
             }
-            Label("VSWR 为教学近似。开始实验会载入指定阵型，并清除参考 A。", Ink.muted, Type.small)
+            Label("Smith 仅为独立示例。开始实验会载入指定阵型，并清除参考 A。", Ink.muted, Type.small)
         }
     } else {
         val lesson = all[active]
@@ -134,7 +135,7 @@ private fun Challenges(state: FieldLensUiState) {
                 }
             }
             Column(Modifier.weight(1.45f).verticalScroll(rememberScrollState()), gap) {
-                Label("分项判定   /   VSWR 教学近似", Ink.muted, Type.small)
+                Label("分项判定   /   不使用阻抗估计", Ink.muted, Type.small)
                 for ((item, ok) in eval.checklist) {
                     Row(horizontalArrangement = gap) {
                         Label(if (ok) "通过" else "待调", if (ok) Ink.pass else Ink.amber, Type.small)

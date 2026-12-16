@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 enum class VolumeCameraPreset(val titleZh: String, val pitchDeg: Float, val yawDeg: Float) {
     ISO("立体视角", 26f, 16f),
@@ -50,6 +51,10 @@ data class FieldLensUiState(
     val cameraPresetRevision: Long = 0L,
     val activeChallengeIndex: Int? = null,
     val challengeEvaluation: ChallengeEvaluation? = null,
+    val lessonInputNs: Long = 0,
+    val lessonPlaying: Boolean = false,
+    val sectionOpen: Boolean = false,
+    val comparisonReading: SimulationResult? = null,
     val demoTourStep: Int? = null,
     val demoTourCaption: String? = null,
     val statusMessage: String? = null,
@@ -61,22 +66,26 @@ data class FieldLensUiState(
 }
 
 private const val TAG = "FieldLens"
-val FieldLensStore by lazy { LabSession(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) }
+val FieldLensStore by lazy { LabSession(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), startInLesson = true) }
 
 /** UI events and publication run on one dispatcher. Only the solver runs off-thread. */
 class LabSession internal constructor(
     private val scope: CoroutineScope,
     private val tourStepDelayMs: Long = 3_600L,
+    startInLesson: Boolean = false,
     private val solve: (SimulationParams) -> SimulationResult = { RfPhysicsEngine.simulate(it) },
 ) {
-    private data class Experiment(val params: SimulationParams, val challenge: Int? = null, val sweep: Boolean = false)
+    private data class Experiment(val params: SimulationParams, val challenge: Int? = null, val sweep: Boolean = false,
+                                  val inputNs: Long = 0)
 
     private fun SimulationParams.sameField(other: SimulationParams) =
         this == other || renderStyle != other.renderStyle && copy(renderStyle = other.renderStyle) == other
 
     private val initialParams = SimulationParams(steerThetaDeg = 18f, steerPhiDeg = 25f)
-    private val requested = MutableStateFlow(Experiment(initialParams))
-    private val _uiState = MutableStateFlow(FieldLensUiState(solve(initialParams)))
+    private val lessonParams = SimulationParams(spacingLambda = .90f, steerThetaDeg = 36f, steerPhiDeg = 20f,
+        dynamicRangeDb = 24f, lesson = true)
+    private val requested = MutableStateFlow(Experiment(if (startInLesson) lessonParams else initialParams))
+    private val _uiState = MutableStateFlow(FieldLensUiState(solve(requested.value.params)))
     val uiState: StateFlow<FieldLensUiState> = _uiState.asStateFlow()
 
     val challenges: List<GuidedChallenge> get() = RfAdvisorEngine.challenges
@@ -86,7 +95,11 @@ class LabSession internal constructor(
     private var sweepPhaseRad: Double = 0.0
     private val startTimeNs = System.nanoTime()
 
+    // At most 41 uniform settings in this lesson. Keep exact results only until the user leaves.
+    private val lessonFields = mutableMapOf<SimulationParams, SimulationResult>()
+
     init {
+        if (startInLesson) lessonFields[lessonParams] = uiState.value.result
         scope.launch {
             requested.collect { request ->
                 val before = uiState.value
@@ -97,8 +110,14 @@ class LabSession internal constructor(
                 val refTarget = refBefore?.params?.takeIf {
                     it.scaleMode != p.scaleMode || it.dynamicRangeDb != p.dynamicRangeDb
                 }?.copy(scaleMode = p.scaleMode, dynamicRangeDb = p.dynamicRangeDb)
+                if (!p.lesson) lessonFields.clear()
                 val cached = if (renderOnly) before.result else refBefore?.takeIf { it.params.sameField(p) }
+                    ?: if (p.lesson) lessonFields[p] else null
                 val field = cached ?: withContext(Dispatchers.Default) { solve(p) }
+                if (p.lesson && cached == null && p.spacingLambda in .50f.. .90f) {
+                    val tick = (p.spacingLambda * 100).roundToInt()
+                    if (p == lessonParams.copy(spacingLambda = tick / 100f)) lessonFields[p] = field
+                }
                 val resyncedRef = when {
                     refTarget == null -> null
                     refTarget.sameField(p) -> field
@@ -107,6 +126,9 @@ class LabSession internal constructor(
                 // A material change during a solve can use that field; a new angle cannot.
                 val latest = requested.value
                 if (!p.sameField(latest.params)) return@collect
+                if (BuildConfig.DEBUG && latest.inputNs > 0) {
+                    Log.e("FieldLensTiming", "state ${latest.inputNs} ${System.nanoTime()} ${p.spacingLambda}")
+                }
                 val result = if (field.params == latest.params) field else field.copy(params = latest.params)
                 val current = uiState.value
                 val nextRef = if (resyncedRef != null && current.reference === refBefore) {
@@ -114,7 +136,13 @@ class LabSession internal constructor(
                 } else current.reference
                 _uiState.value = current.copy(
                     result = result,
+                    lessonInputNs = latest.inputNs,
                     reference = nextRef,
+                    comparisonReading = when {
+                        !result.params.lesson -> null
+                        result.params.spacingLambda == .67f && result.params.windowFunction == WindowFunction.UNIFORM -> result
+                        else -> current.comparisonReading
+                    },
                     diagnostics = if (renderOnly) current.diagnostics else RfAdvisorEngine.diagnose(result),
                     comparison = when {
                         current.autoSweepEnabled || latest.challenge != current.activeChallengeIndex -> null
@@ -162,6 +190,7 @@ class LabSession internal constructor(
             )
         } else current.copy(
             preset = preset,
+            lesson = false,
             frequencyGhz = preset.defaultFreqGhz,
             spacingLambda = preset.defaultSpacingLambda,
             steerThetaDeg = if (preset == ArrayPreset.TWO_SOURCE_GRATING) 20f else if (preset.supportsSteering) 15f else 0f,
@@ -180,7 +209,7 @@ class LabSession internal constructor(
     fun updateParams(transform: (SimulationParams) -> SimulationParams) {
         stopDemoTour()
         stopAutoSweep()
-        requested.update { it.copy(params = transform(it.params)) }
+        requested.update { it.copy(params = transform(it.params), inputNs = if (it.params.lesson) System.nanoTime() else 0) }
     }
 
     fun applyDiagnosticFix(diag: RfDiagnostic) {
@@ -193,6 +222,7 @@ class LabSession internal constructor(
     }
 
     fun setRenderStyle(style: RenderStyle) {
+        stopDemoTour()
         requested.update { it.copy(params = it.params.copy(renderStyle = style)) }
     }
 
@@ -260,12 +290,107 @@ class LabSession internal constructor(
     }
 
     fun setCameraPreset(preset: VolumeCameraPreset) {
+        stopDemoTour()
         _uiState.update { cur ->
             cur.copy(
                 cameraPreset = preset,
                 cameraPresetRevision = cur.cameraPresetRevision + 1L,
                 statusMessage = "3D 视角：${preset.titleZh}",
             )
+        }
+    }
+
+    private var savedWorkbench: FieldLensUiState? = null
+
+    fun switchLab() {
+        stopDemoTour()
+        stopAutoSweep()
+        val shown = uiState.value
+        if (shown.params.lesson) {
+            val saved = savedWorkbench
+            requested.value = Experiment(saved?.params ?: initialParams, saved?.activeChallengeIndex)
+            if (saved != null) {
+                _uiState.value = saved.copy(cameraPresetRevision = shown.cameraPresetRevision + 1,
+                    simulationCount = shown.simulationCount, uptimeSeconds = shown.uptimeSeconds)
+            } else {
+                _uiState.update { it.copy(sectionOpen = false, comparisonReading = null, cameraPreset = VolumeCameraPreset.ISO,
+                    cameraPresetRevision = it.cameraPresetRevision + 1) }
+            }
+            savedWorkbench = null
+        } else {
+            savedWorkbench = shown
+            requested.value = Experiment(lessonParams)
+            _uiState.update { it.copy(reference = null, sectionOpen = false, comparisonReading = null,
+                cameraPreset = VolumeCameraPreset.ISO, cameraPresetRevision = it.cameraPresetRevision + 1) }
+        }
+    }
+
+    fun setLessonSpacing(d: Float) {
+        if (!requested.value.params.lesson || !d.isFinite()) return
+        updateParams { it.copy(spacingLambda = (d * 100).roundToInt().coerceIn(50, 90) / 100f) }
+    }
+
+    fun releaseGrip(d: Float) {
+        setLessonSpacing(when {
+            kotlin.math.abs(d - .50f) <= .025f -> .50f
+            kotlin.math.abs(d - .67f) <= .025f -> .67f
+            kotlin.math.abs(d - .90f) <= .025f -> .90f
+            else -> d
+        })
+    }
+
+    fun tapGrip() {
+        val p = requested.value.params
+        if (!p.lesson) return
+        when {
+            p.spacingLambda > .67f -> setLessonSpacing(.67f)
+            p.spacingLambda == .67f && !uiState.value.sectionOpen -> toggleSection()
+            p.spacingLambda > .50f -> setLessonSpacing(.50f)
+            else -> {
+                _uiState.update { it.copy(sectionOpen = false, comparisonReading = null) }
+                updateParams { lessonParams }
+            }
+        }
+    }
+
+    fun toggleLessonWindow() {
+        if (!requested.value.params.lesson) return
+        updateParams { p -> p.copy(windowFunction = if (p.windowFunction == WindowFunction.UNIFORM)
+            WindowFunction.CHEBYSHEV else WindowFunction.UNIFORM) }
+    }
+
+    fun toggleSection() {
+        stopDemoTour()
+        _uiState.update { it.copy(sectionOpen = !it.sectionOpen) }
+    }
+
+    fun toggleLessonTour() {
+        if (!requested.value.params.lesson) return
+        if (uiState.value.lessonPlaying) return stopDemoTour()
+        stopDemoTour()
+        _uiState.update { it.copy(lessonPlaying = true, sectionOpen = false, comparisonReading = null,
+            cameraPreset = VolumeCameraPreset.ISO, cameraPresetRevision = it.cameraPresetRevision + 1) }
+        tourJob = scope.launch {
+            suspend fun show(percent: Int) {
+                val p = lessonParams.copy(spacingLambda = percent / 100f)
+                requested.value = Experiment(p, inputNs = System.nanoTime())
+                uiState.first { it.params == p }
+            }
+            show(90)
+            delay(tourStepDelayMs * 3 / 10)
+            for (i in 89 downTo 67) {
+                show(i)
+                delay(tourStepDelayMs / 95)
+            }
+            delay(tourStepDelayMs * 3 / 8)
+            _uiState.update { it.copy(sectionOpen = true) }
+            delay(tourStepDelayMs / 2)
+            for (i in 66 downTo 50) {
+                show(i)
+                delay(tourStepDelayMs / 95)
+            }
+            _uiState.update { it.copy(lessonPlaying = false) }
+            tourJob = null
         }
     }
 
@@ -292,7 +417,7 @@ class LabSession internal constructor(
                     showReferenceGhost = true,
                     showPhaseColors = true,
                     demoTourStep = 1,
-                    demoTourCaption = "演示 1/4 · 锁定基准 A：4×4 均匀相控阵 (0.50λ)，青/琥珀丝带标出 3D E/H 切面",
+                    demoTourCaption = "演示 1/4 · 锁定基准 A：4×4 均匀相控阵 (0.50λ)，青色与琥珀色标出两条正交剖面",
                     statusMessage = "自动演示 1/4：锁定参考 A",
                 )
             }
@@ -306,7 +431,7 @@ class LabSession internal constructor(
             _uiState.update {
                 it.copy(
                     demoTourStep = 2,
-                    demoTourCaption = "演示 2/4 · 栅瓣爆发 (1.20λ)：多个离面栅瓣刺出 E/H 切面之外，教学近似 VSWR 升至 1.35",
+                    demoTourCaption = "演示 2/4 · 栅瓣爆发 (1.20λ)：转动模型，找出两条剖面之外的强峰",
                     statusMessage = "自动演示 2/4：观察离面栅瓣",
                 )
             }
@@ -319,7 +444,7 @@ class LabSession internal constructor(
             _uiState.update {
                 it.copy(
                     demoTourStep = 3,
-                    demoTourCaption = "演示 3/4 · 消除栅瓣 (0.50λ)：虚假主瓣收敛，端口教学近似驻波比回到 1.09",
+                    demoTourCaption = "演示 3/4 · 消除栅瓣 (0.50λ)：观察相同方向上还剩多少响应",
                     statusMessage = "自动演示 3/4：收敛间距消栅瓣",
                 )
             }
@@ -332,7 +457,7 @@ class LabSession internal constructor(
             _uiState.update {
                 it.copy(
                     demoTourStep = 4,
-                    demoTourCaption = "演示 4/4 · 切比雪夫加权：在 3D 参考 A 残影内直视旁瓣压低 10.1 dB、主瓣微展",
+                    demoTourCaption = "演示 4/4 · 切比雪夫加权：对照参考轮廓，观察次峰降低与主束展宽",
                     statusMessage = "自动演示 4/4：3D 残影对照压旁瓣",
                 )
             }
@@ -353,11 +478,11 @@ class LabSession internal constructor(
     }
 
     fun stopDemoTour() {
-        val active = tourJob != null || _uiState.value.demoTourStep != null
+        val active = tourJob != null || _uiState.value.demoTourStep != null || _uiState.value.lessonPlaying
         tourJob?.cancel()
         tourJob = null
         if (active) {
-            _uiState.update { it.copy(demoTourStep = null, demoTourCaption = null, statusMessage = "自动演示已停止") }
+            _uiState.update { it.copy(lessonPlaying = false, demoTourStep = null, demoTourCaption = null, statusMessage = "自动演示已停止") }
             Log.e(TAG, "Guided demo tour stopped")
         }
     }

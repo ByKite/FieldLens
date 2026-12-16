@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bykite.fieldlens.*
 import com.bykite.fieldlens.rfengine.*
 import com.bykite.fieldlens.ui.*
@@ -26,6 +27,8 @@ import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
 import com.pico.spatial.ui.foundation.geometry.Rotation3D
 import com.pico.spatial.ui.foundation.geometry.RotationAxis3D
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialScaleGesture
 import com.pico.spatial.ui.geometry.Offset3D
@@ -44,6 +47,101 @@ private class VolumeSceneHolder {
     private val meshes = mutableListOf<MeshResource>()
     private val materials = mutableListOf<Material>()
     private val textures = mutableListOf<TextureResource>()
+    private lateinit var fixedProbe: ModelEntity
+    private lateinit var targetMark: ModelEntity
+    lateinit var hotspot: ModelEntity
+    lateinit var peakTip: Entity
+    lateinit var handle: ModelEntity
+    private lateinit var guide: ModelEntity
+    private lateinit var probeLine: ModelEntity
+    private lateinit var peakLine: ModelEntity
+    private val hitShapes = mutableListOf<ShapeResource>()
+    private var wasLesson: Boolean? = null
+
+    private fun createTools(scene: Entity, physics: PhysicsMaterialResource) {
+        fun ink(c: Color4) = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColor(c)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        val white = ink(Color4(.96f, .99f, 1f, 1f))
+        val amber = ink(Color4(1f, .40f, .025f, 1f))
+        val blue = ink(Color4(.02f, .85f, 1f, 1f))
+        val navy = ink(Color4(.015f, .035f, .09f, 1f))
+        fun glyph(sides: Int, inner: Float, outer: Float, label: String, mat: Material): ModelEntity {
+            val mesh = MeshResource.createWithMeshModel(directionMark(sides, inner, outer),
+                BoundingBox(uniform(-.04f),uniform(.04f)), label).apply { toGlobal(); meshes.add(this) }
+            return scene.part(mesh, mat)
+        }
+        fixedProbe = glyph(48,.021f,.027f,"rf_probe",white)
+        targetMark = glyph(3,.021f,.036f,"rf_target",blue)
+        hotspot = glyph(4,.0001f,.018f,"rf_hotspot",amber)
+        val ray = MeshResource.createCylinder(.365f,.0014f).apply { toGlobal(); meshes.add(this) }
+        probeLine = scene.part(ray, white)
+        peakLine = scene.part(ray, amber)
+        fun box(x: Float, y: Float, z: Float) = MeshResource.createBox(Vector3(x,y,z),.002f)
+            .apply { toGlobal(); meshes.add(this) }
+        guide = scene.part(box(.32f,.006f,.009f), navy,
+            TransformComponent(Vector3(0f,-.018f,.154f), EulerAngles(0f,0f,0f),uniform(1f)))
+        val tick = box(.004f,.018f,.008f)
+        for (d in listOf(.50f,.67f,.90f)) guide.part(tick, if (d == .67f) amber else white,
+            TransformComponent(Vector3(.56f*(d-.70f),0f,0f),EulerAngles(0f,0f,0f),uniform(1f)))
+        handle = scene.part(box(.066f,.039f,.032f), blue)
+        val grip = box(.003f,.018f,.003f)
+        for (i in -1..1) handle.part(grip,navy,
+            TransformComponent(Vector3(i*.008f,0f,.016f),EulerAngles(0f,0f,0f),uniform(1f)))
+        peakTip = Entity().apply { components.set(TransformComponent()) }
+        scene.attach(peakTip)
+        for (entity in listOf(hotspot,handle,peakTip)) {
+            val shape = ShapeResource.createSphere(.050f).also { hitShapes.add(it) }
+            entity.components.set(InteractableComponent())
+            entity.components.set(CollisionComponent(collisionShape=listOf(shape),physicsMaterial=physics))
+        }
+        hitShapes.add(ShapeResource.createSphere(.17f))
+    }
+
+    private fun updateTools(result: SimulationResult) {
+        val reading = result.lesson
+        val active = reading != null
+        if (wasLesson != active) {
+            for (entity in listOf(targetMark, fixedProbe, hotspot, peakTip, guide, handle, probeLine, peakLine)) entity.enabled = active
+            root?.components?.get<CollisionComponent>()?.collisionShape =
+                listOf(if (active) hitShapes.last() else checkNotNull(collision))
+            wasLesson = active
+        }
+        if (reading == null) return
+        fun mark(e: Entity, d: FloatArray, radius: Float) {
+            e.components.get<TransformComponent>()?.setPosition(Vector3(radius*d[0],radius*d[1],radius*d[2]))
+        }
+        fun ray(line: Entity, d: FloatArray, length: Float = .365f) {
+            mark(line, d, length/2)
+            line.components.get<TransformComponent>()?.setScaleVector(Vector3(1f, length/.365f, 1f))
+            orient(line, d[0], d[1], d[2])
+        }
+        ray(probeLine, reading.probe)
+        mark(targetMark, reading.target, .391f)
+        mark(fixedProbe, reading.probe, .391f)
+        // Leave a margin at grazing incidence, where the marker approaches the volume wall.
+        val markerRadius = min(.391f, .307f / max(.01f, abs(reading.peak[0])))
+        ray(peakLine, reading.peak, markerRadius - .014f)
+        mark(hotspot, reading.peak, markerRadius)
+        val db = reading.outsideDb + reading.targetToPeakDb
+        val radius = RfPhysicsEngine.lobeRadius(10f.pow(db/20f), db, result.params.scaleMode,
+            result.params.dynamicRangeDb, result.mesh.maxRadiusMeters)
+        mark(peakTip, reading.peak, radius)
+        handle.components.get<TransformComponent>()?.setPosition(
+            Vector3(.56f * (result.params.spacingLambda - .70f),-.018f,.154f))
+    }
+
+    fun faceMarks(tx: TransformComponent) {
+        if (wasLesson != true) return
+        val q = tx.quaternion.conjugate()
+        targetMark.components.get<TransformComponent>()?.quaternion = q
+        fixedProbe.components.get<TransformComponent>()?.quaternion = q
+        hotspot.components.get<TransformComponent>()?.quaternion = q
+    }
+
     private var collision: ShapeResource? = null
     private var physics: PhysicsMaterialResource? = null
 
@@ -51,6 +149,12 @@ private class VolumeSceneHolder {
     private lateinit var bounds: BoundingBox
     private lateinit var overlayBounds: BoundingBox
     private lateinit var solid: ModelEntity
+    private lateinit var ceramic: PhysicallyBasedMaterial
+    private lateinit var relief: PhysicallyBasedMaterial
+    private lateinit var shell: UnlitMaterial
+    private lateinit var sectionFill: UnlitMaterial
+    private lateinit var hInk: UnlitMaterial
+    private var activeSurface: Material? = null
     private lateinit var wire: ModelEntity
     private var grid: ModelEntity? = null
     private var gridMesh: MeshResource? = null
@@ -74,6 +178,7 @@ private class VolumeSceneHolder {
     private val padMaterialBuckets = mutableListOf<Int>()
     private var lastMesh: LobeMeshData? = null
     private var lastGrid: LobeMeshData? = null
+    private var lastCutLesson: Boolean? = null
     private var lastCutMesh: LobeMeshData? = null
     private var lastGhostSource: LobeMeshData? = null
     private var lastElements = emptyList<AntennaElement>()
@@ -119,7 +224,9 @@ private class VolumeSceneHolder {
         }
         lastMesh = data
         val thermal = thermalTexture().also { textures.add(it) }
-        val ceramic = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+        val bands = thermalTexture(contours = true).also { textures.add(it) }
+        ceramic = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
             materials.add(this)
             setBaseColor(Color4(.92f, .96f, 1f, 1f))
             setBaseColorTexture(thermal)
@@ -127,6 +234,30 @@ private class VolumeSceneHolder {
             setEmissiveTexture(thermal)
             setRoughness(.32f)
             setMetallic(.08f)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        relief = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColor(Color4(.64f, .78f, 1f, 1f))
+            setBaseColorTexture(bands)
+            setEmissiveColor(Color4(.30f,.39f,.53f,1f))
+            setEmissiveTexture(bands)
+            setRoughness(.29f)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        shell = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColorTexture(thermal)
+            setOpacity(.23f)
+            setDepthWrite(false)
+            setCullingMode(MaterialCullingMode.NONE)
+        }
+        sectionFill = UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            toGlobal()
+            materials.add(this)
+            setBaseColorTexture(bands)
             setCullingMode(MaterialCullingMode.NONE)
         }
         solid = scene.part(fieldMesh, ceramic)
@@ -217,20 +348,22 @@ private class VolumeSceneHolder {
         val material = PhysicsMaterialResource().also { physics = it }
         scene.components.set(InteractableComponent())
         scene.components.set(CollisionComponent(collisionShape = listOf(shape), physicsMaterial = material))
+        createTools(scene, material)
         add(scene)
     }
 
     private fun atHeight(y: Float) =
         TransformComponent(Vector3(0f, y, 0f), EulerAngles(0f, 0f, 0f), uniform(1f))
 
-    private fun orientArrow(data: LobeMeshData) {
-        val x = data.mainBeamDirX
-        val z = data.mainBeamDirZ
+    private fun orientArrow(data: LobeMeshData) =
+        orient(arrow, data.mainBeamDirX, data.mainBeamDirY, data.mainBeamDirZ)
+
+    private fun orient(entity: Entity, x: Float, y: Float, z: Float) {
         val horizontal = hypot(x, z)
         val axis = if (horizontal > 1e-6f) RotationAxis3D(z / horizontal, 0f, -x / horizontal)
             else RotationAxis3D(1f, 0f, 0f)
-        val angle = Math.toDegrees(atan2(horizontal, data.mainBeamDirY).toDouble()).toFloat()
-        arrow.components.get<TransformComponent>()?.quaternion =
+        val angle = Math.toDegrees(atan2(horizontal, y).toDouble()).toFloat()
+        entity.components.get<TransformComponent>()?.quaternion =
             Rotation3D(degree = angle, axis = axis, pivot = NormalizedPoint3D.Center).toQuaternion()
     }
 
@@ -245,15 +378,15 @@ private class VolumeSceneHolder {
     private fun updateArray(result: SimulationResult, showPhaseColors: Boolean) {
         val preset = result.params.preset.takeIf { result.params.customElements == null }
         val elements = result.elements
-        if (lastPreset == preset && lastPhaseColored == showPhaseColors &&
+        if (wasLesson == result.params.lesson && lastPreset == preset && lastPhaseColored == showPhaseColors &&
             sameElementLayout(lastElements, elements, checkPhase = showPhaseColors)
         ) return
         val single = preset == ArrayPreset.HALF_WAVE_DIPOLE
         val yagi = preset == ArrayPreset.YAGI_4EL
-        val colorByPhase = showPhaseColors && !single && !yagi
+        val colorByPhase = showPhaseColors && !result.params.lesson && !single && !yagi
         dipole.enabled = single
         substrate.enabled = !single && !yagi && preset != null
-        val fit = ArrayFootprint(elements)
+        val fit = ArrayFootprint(elements, result.params.lesson)
         substrate.components.get<TransformComponent>()?.setScaleVector(Vector3(fit.width / .2f, 1f, fit.depth / .2f))
         ensureCapacity(elements.size)
         for (i in 0 until max(lastElements.size, elements.size)) {
@@ -312,10 +445,16 @@ private class VolumeSceneHolder {
     private fun updateCutPlanes(result: SimulationResult) {
         val data = result.mesh
         if (data === lastCutMesh) return
-        val ribbons = FieldOverlayGeometry.buildPrincipalCutRibbons(result)
+        val lesson = result.lesson != null
+        val ribbons = if (lesson) FieldOverlayGeometry.buildPrincipalCutRibbons(result, radiusOffsetMeters = 0f)
+            else FieldOverlayGeometry.buildPrincipalCutRibbons(result)
         if (ribbons.ePlane.vertexCount == 0 || ribbons.hPlane.vertexCount == 0) return
         val eModel = ribbonModel(ribbons.ePlane)
-        val hModel = ribbonModel(ribbons.hPlane)
+        val hModel = if (!lesson) ribbonModel(ribbons.hPlane) else {
+            val fill = sectionFan(ribbons.ePlane, data.maxRadiusMeters)
+            MeshModel(positions = Vector3.fromFloatArray(fill.positions), triangleIndices = fill.triangles.toList(),
+                uv0 = fill.u.map { Vector2(it,.5f) })
+        }
         val existingE = eCutMesh
         val existingH = hCutMesh
         if (existingE == null || existingH == null) {
@@ -336,7 +475,7 @@ private class VolumeSceneHolder {
                 setCullingMode(MaterialCullingMode.NONE)
                 setDepthWrite(false)
             }
-            val hMat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            hInk = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
                 toGlobal()
                 materials.add(this)
                 setBaseColor(Color4(1f, .737f, .341f, 1f))
@@ -345,12 +484,16 @@ private class VolumeSceneHolder {
                 setDepthWrite(false)
             }
             eCutEntity = scene.part(eMesh, eMat)
-            hCutEntity = scene.part(hMesh, hMat)
+            hCutEntity = scene.part(hMesh, hInk)
             eCutMesh = eMesh
             hCutMesh = hMesh
         } else {
             check(existingE.replaceWithMeshModel(eModel, overlayBounds)) { "E-plane cut upload failed" }
             check(existingH.replaceWithMeshModel(hModel, overlayBounds)) { "H-plane cut upload failed" }
+        }
+        if (lastCutLesson != lesson) {
+            hCutEntity?.components?.get<ModelComponent>()?.materials?.set(0, if (lesson) sectionFill else hInk)
+            lastCutLesson = lesson
         }
         lastCutMesh = data
     }
@@ -403,12 +546,21 @@ private class VolumeSceneHolder {
             grid?.components?.get(ModelComponent::class.java)?.isVisible = style == RenderStyle.SOLID_WIRE
             lastStyle = style
         }
-        if (state.showCutPlanes) updateCutPlanes(state.result)
-        eCutEntity?.enabled = state.showCutPlanes
-        hCutEntity?.enabled = state.showCutPlanes
+        val lesson = state.params.lesson
+        val cut = if (lesson) state.sectionOpen else state.showCutPlanes
+        if (cut) updateCutPlanes(state.result)
+        eCutEntity?.enabled = cut
+        hCutEntity?.enabled = cut
+        val surface = if (!lesson) ceramic else if (cut) shell else relief
+        if (activeSurface !== surface) {
+            solid.components.get<ModelComponent>()?.materials?.set(0, surface)
+            activeSurface = surface
+        }
+        if (meshChanged || wasLesson == null) updateTools(state.result)
 
-        val ref = state.reference
-        if (state.showReferenceGhost && ref != null && ref.mesh !== data &&
+        val ref = if (lesson) state.comparisonReading?.takeIf { cut && state.result.lesson?.passed == true }
+            else state.reference
+        if ((lesson || state.showReferenceGhost) && ref != null && ref.mesh !== data &&
             ref.params.scaleMode == state.params.scaleMode &&
             ref.params.dynamicRangeDb == state.params.dynamicRangeDb
         ) {
@@ -418,9 +570,12 @@ private class VolumeSceneHolder {
             ghostEntity?.enabled = false
         }
 
-        dial.enabled = state.showCutRings
-        arrow.enabled = lastPreset != ArrayPreset.HALF_WAVE_DIPOLE
-        badge?.enabled = state.showFloatingBadge
+        dial.enabled = !lesson && state.showCutRings
+        arrow.enabled = !lesson && lastPreset != ArrayPreset.HALF_WAVE_DIPOLE
+        badge?.enabled = lesson || state.showFloatingBadge
+        if (BuildConfig.DEBUG && meshChanged && lesson && state.lessonInputNs > 0) {
+            Log.e("FieldLensTiming", "mesh ${state.lessonInputNs} ${java.lang.System.nanoTime()} ${state.params.spacingLambda}")
+        }
     }
 
     fun disposeAll() {
@@ -436,6 +591,7 @@ private class VolumeSceneHolder {
         for (m in materials) release { if (m.valid) m.close() }
         for (t in textures) release { if (t.valid) t.close() }
         release { collision?.takeIf { it.valid }?.close() }
+        for (s in hitShapes) release { if (s.valid) s.close() }
         release { physics?.takeIf { it.valid }?.close() }
     }
 }
@@ -444,6 +600,7 @@ private class VolumeSceneHolder {
 fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
     val state by FieldLensStore.uiState.collectAsState()
     val context = LocalContext.current
+    val navigator = LocalSpatialNavigator.current
     val holder = remember { VolumeSceneHolder() }
     var sceneReady by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
@@ -453,6 +610,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
         (preset != ArrayPreset.PA_4X4_5G8 && preset != ArrayPreset.PA_8X8_28G)
     var scaleChanged by remember(preset, fullSphere, holder.rotated) { mutableStateOf(true) }
     var drag by remember { mutableStateOf(Offset3D.Zero) }
+    val lessonScale = if (fullSphere) 1.23f else 1.70f
     var scaling by remember { mutableStateOf(false) }
     DisposableEffect(holder) {
         onDispose {
@@ -462,17 +620,56 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
     }
     Box(modifier) {
         SpatialView(
-            modifier = Modifier.pointerInput(sceneReady) {
+            modifier = Modifier.pointerInput(sceneReady, state.params.lesson, lessonScale) {
+                if (sceneReady && state.params.lesson) {
+                    var spacing = 0f
+                    detectSpatialDragGesture(context = context, targetedToEntity = TargetEntity.hit(holder.handle),
+                        onDragStart = { _, _ ->
+                            if (BuildConfig.DEBUG) Log.e(TAG, "Spacing handle grabbed")
+                            FieldLensStore.stopDemoTour()
+                            spacing = FieldLensStore.uiState.value.params.spacingLambda
+                        },
+                        onDragEnd = { FieldLensStore.releaseGrip(spacing) },
+                        onDrag = {
+                            val tx = holder.root?.components?.get<TransformComponent>() ?: return@detectSpatialDragGesture
+                            val d = it.dragAmount
+                            val local = tx.quaternion.conjugate().rotateVector(Vector3(d.x, d.y, d.z))
+                            // SDK drag deltas use spatial UI units. Calibrated to the 0.224 m rail at ISO scale.
+                            spacing = (spacing + local.x * .00062f * STAGE_SCALE / lessonScale / scale).coerceIn(.5f,.9f)
+                            FieldLensStore.setLessonSpacing(spacing)
+                        })
+                }
+            }.pointerInput(sceneReady, state.params.lesson) {
+                if (sceneReady && state.params.lesson) {
+                    detectSpatialTapGesture(context = context, targetedToEntity = TargetEntity.hit(holder.handle)) {
+                        if (BuildConfig.DEBUG) Log.e(TAG, "Grip tapped")
+                        FieldLensStore.tapGrip()
+                    }
+                }
+            }.pointerInput(sceneReady, state.params.lesson) {
+                if (sceneReady && state.params.lesson) {
+                    detectSpatialTapGesture(context = context, targetedToEntity = TargetEntity.any { it == holder.hotspot || it == holder.peakTip }) {
+                        if (BuildConfig.DEBUG) Log.e(TAG, "Peak selected")
+                        FieldLensStore.toggleSection()
+                    }
+                }
+            }.pointerInput(sceneReady) {
+                // hit(root) also matches its children and could consume a grip drag before it starts.
                 detectSpatialDragGesture(
-                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) } ?: TargetEntity.any(),
+                    targetedToEntity = TargetEntity.any { it == holder.root },
                     context = context, onDragEnd = {},
-                    onDrag = { if (!scaling) drag += it.dragAmount },
+                    onDrag = {
+                        if (!scaling) {
+                            FieldLensStore.stopDemoTour()
+                            drag += it.dragAmount
+                        }
+                    },
                 )
             }.pointerInput(sceneReady) {
                 detectSpatialScaleGesture(
-                    targetedToEntity = holder.root?.let { TargetEntity.hit(it) } ?: TargetEntity.any(),
+                    targetedToEntity = TargetEntity.any { it == holder.root },
                     context = context,
-                    onScaleStart = { scaling = true; drag = Offset3D.Zero },
+                    onScaleStart = { FieldLensStore.stopDemoTour(); scaling = true; drag = Offset3D.Zero },
                     onScaleEnd = { scaling = false },
                     onScale = {
                         scale = (scale * it.scaleValue).coerceIn(.50f, 1.65f)
@@ -485,7 +682,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                     holder.create(state.result, state.showPhaseColors) { content.addEntity(it) }
                     holder.badge = attachments.entity(BADGE)?.apply {
                         components.get<TransformComponent>()?.apply {
-                            setPosition(Vector3(0f, .495f, .49f))
+                            setPosition(Vector3(0f, .455f, .49f))
                             setScaleVector(uniform(1.48f))
                         }
                         content.addEntity(this)
@@ -516,12 +713,13 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                         val length = hypot(d.x, d.y)
                         if (length > 1e-4f) {
                             val rot = Rotation3D(
-                                degree = (length * 95f).coerceAtMost(12f),
+                                degree = (length * .12f).coerceAtMost(12f),
                                 axis = RotationAxis3D(-d.y / length, d.x / length, 0f),
                                 pivot = NormalizedPoint3D.Center,
                             ).toQuaternion()
                             tx.quaternion = content.convertRotation(rotation = rot, from = ViewCoordinateSpace.Global,
                                 to = content.localSpatialCoordinateSpace) * tx.quaternion
+                            if (BuildConfig.DEBUG && !holder.rotated) Log.e(TAG, "Volume rotated")
                             holder.rotated = true
                         }
                     }
@@ -529,6 +727,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                         val size = when {
                             preset == ArrayPreset.HALF_WAVE_DIPOLE -> 1.36f
                             fullSphere -> 1.23f
+                            state.params.lesson -> lessonScale
                             else -> STAGE_SCALE
                         }
                         // Leave room for the Yagi's end-fire pointer on the +X side.
@@ -536,12 +735,14 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                             preset == ArrayPreset.YAGI_4EL && !holder.rotated && state.cameraPreset != VolumeCameraPreset.SIDE ->
                                 Vector3(-.08f, 0f, 0f)
                             fullSphere -> uniform(0f)
+                            state.params.lesson -> Vector3(0f, -.185f, -.045f)
                             else -> Vector3(0f, -.125f, -.045f)
                         }
                         tx.setPosition(origin)
                         tx.setScaleVector(uniform(scale * size))
                         scaleChanged = false
                     }
+                    holder.faceMarks(tx)
                 } catch (e: Exception) {
                     Log.e(TAG, "Error updating RfVolumeStage", e)
                 }
@@ -553,6 +754,25 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(12.dp),
         )) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = gap) {
+                if (state.params.lesson) {
+                    Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+                        Key("复位") { FieldLensStore.setCameraPreset(VolumeCameraPreset.ISO) }
+                        Key("俯视") { FieldLensStore.setCameraPreset(VolumeCameraPreset.TOP_DOWN) }
+                        Key(if (state.sectionOpen) "收起剖面" else "查看最强方向", active = state.sectionOpen) {
+                            FieldLensStore.toggleSection()
+                        }
+                        WindowKey(Instrument.CONTROLS)
+                        WindowKey(Instrument.ANALYZER)
+                        Key("原理", active = Instrument.LAB.mounted) { Instrument.LAB.toggle(navigator) }
+                        Key("工作台") { FieldLensStore.switchLab() }
+                    }
+                    Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+                        Label("相对峰值    −24 dB", Ink.soft, Type.body)
+                        Spacer(Modifier.width(190.dp).height(12.dp).background(remember { Brush.horizontalGradient(spectrum) }))
+                        Label("0 dB   /   每圈 3 dB，越长越强", Ink.white, Type.body)
+                    }
+                    return@Column
+                }
                 Row(horizontalArrangement = tight, verticalAlignment = Alignment.CenterVertically) {
                     RenderStyle.entries.forEach { style ->
                         Key(style.titleZh, active = state.params.renderStyle == style) { FieldLensStore.setRenderStyle(style) }
@@ -563,7 +783,7 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
                             active = !holder.rotated && state.cameraPreset == view) { FieldLensStore.setCameraPreset(view) }
                     }
                     Spacer(Modifier.width(6.dp))
-                    Key("E/H 切面", active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
+                    Key("正交剖面", active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
                     Key("残影", active = state.showReferenceGhost) { FieldLensStore.toggleReferenceGhost() }
                 }
                 Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
@@ -590,6 +810,18 @@ fun WindowContainerScope.RfVolumeStage(modifier: Modifier = Modifier) {
 private fun Telemetry(state: FieldLensUiState) {
     val result = state.result
     val m = result.metrics
+    if (result.lesson != null) {
+        val r = result.lesson
+        Column(Modifier.background(Ink.panel, wellShape).padding(24.dp, 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+                Label("◆  多余  ${r.outsideDb.powerLabel()}", if (r.outsideDb <= -9f) Ink.pass else Ink.amber, 34.sp, strong = true)
+                Label("△  目标  100%", Ink.cyan, 34.sp, strong = true)
+            }
+            Label(state.lessonMessage(), if (r.passed) Ink.pass else Ink.white, 26.sp, strong = true)
+        }
+        return
+    }
     val mesh = result.mesh
     val peak = remember(mesh) {
         val theta = Math.toDegrees(acos(mesh.mainBeamDirY.coerceIn(-1f, 1f)).toDouble()).roundToInt()
@@ -605,9 +837,9 @@ private fun Telemetry(state: FieldLensUiState) {
         Label("三维辐射场", Ink.cyan, Type.section, strong = true)
         Label(peak, Ink.white, Type.section, mono = true)
         Label("D₀ ${m.directivityDbi.fmt()} dBi", Ink.soft, Type.section, mono = true)
-        if (m.hasGratingLobe) Label("出现栅瓣", Ink.fault, Type.body, strong = true)
+        if (m.hasGratingLobe) Label(if (m.gratingAtHorizon) "边界相切" else "出现栅瓣", Ink.fault, Type.body, strong = true)
         else if (state.reference != null && !state.params.isDipole) {
-            Label("ΔSLL ${(m.peakSidelobeDb - state.reference.metrics.peakSidelobeDb).delta()} dB", Ink.cyan, Type.body, mono = true)
+            Label("Δ次峰 ${(m.peakSidelobeDb - state.reference.metrics.peakSidelobeDb).delta()} dB", Ink.cyan, Type.body, mono = true)
         }
         val ref = state.reference
         if (state.showReferenceGhost && ref != null && ref.mesh !== mesh &&

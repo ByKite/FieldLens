@@ -29,6 +29,99 @@ class LabSessionTest {
     }
 
     @Test
+    fun lessonRequiresCheckingTheSectorAndLeavesWorkbenchIntact() = sessionTest {
+        val session = LabSession(this, startInLesson = true)
+        val state = session.uiState
+        val start = state.value
+        fun boardWidth(s: FieldLensUiState) = com.bykite.fieldlens.spatial.ArrayFootprint(s.result.elements, true).width - .036f
+        assertNotNull(start.result.lesson)
+        session.setLessonSpacing(.67f)
+        val trap = state.first { it.params.spacingLambda == .67f }
+        assertFalse(trap.result.lesson!!.passed)
+        session.toggleSection()
+        assertTrue(state.value.sectionOpen)
+        session.setLessonSpacing(.50f)
+        val done = state.first { it.params.spacingLambda == .50f }
+        assertTrue(done.result.lesson!!.passed)
+        assertEquals(.50f / .90f, boardWidth(done) / boardWidth(start), .001f)
+        session.switchLab()
+        state.first { !it.params.lesson }
+        session.selectPreset(ArrayPreset.PA_8X8_28G)
+        val old = state.first { it.params.preset == ArrayPreset.PA_8X8_28G }
+        session.switchLab()
+        state.first { it.params.lesson }
+        session.switchLab()
+        assertEquals(old.params, state.first { !it.params.lesson }.params)
+    }
+
+    @Test fun gripReleaseSnapsDespiteEndpointReboundWithoutChangingSliderPrecision() = sessionTest {
+        val session = LabSession(this, startInLesson = true)
+        val state = session.uiState
+        for ((release, target) in listOf(.52f to .50f, .535f to .54f, .689f to .67f, .88f to .90f)) {
+            session.releaseGrip(release)
+            state.first { it.params.spacingLambda == target }
+        }
+        session.setLessonSpacing(.52f)
+        state.first { it.params.spacingLambda == .52f }
+    }
+
+    @Test fun lessonReusesExactSpacingButNotDifferentWeightsOrWorkbench() = sessionTest {
+        val session = LabSession(this, startInLesson = true)
+        val state = session.uiState
+        val first = state.value.result.mesh
+        session.setLessonSpacing(.67f)
+        val mid = state.first { it.params.spacingLambda == .67f }
+        session.setLessonSpacing(.90f)
+        assertSame(first, state.first { it.params.spacingLambda == .90f }.result.mesh)
+        session.setLessonSpacing(.67f)
+        val repeat = state.first { it.params.spacingLambda == .67f }
+        assertSame(mid.result.mesh, repeat.result.mesh)
+        assertEquals(mid.simulationCount, repeat.simulationCount)
+        session.toggleLessonWindow()
+        assertNotSame(mid.result.mesh, state.first { it.params.windowFunction == WindowFunction.CHEBYSHEV }.result.mesh)
+        session.switchLab()
+        state.first { !it.params.lesson }
+        session.switchLab()
+        assertNotSame(first, state.first { it.params.lesson }.result.mesh)
+    }
+
+    @Test fun gripStepsThroughMeasurementSectionAndReset() = sessionTest {
+        val session = LabSession(this, startInLesson = true)
+        val state = session.uiState
+        session.tapGrip()
+        assertFalse(state.first { it.params.spacingLambda == .67f }.sectionOpen)
+        session.tapGrip()
+        assertTrue(state.value.sectionOpen)
+        session.tapGrip()
+        assertTrue(state.first { it.params.spacingLambda == .50f }.result.lesson!!.passed)
+        session.tapGrip()
+        val reset = state.first { it.params.spacingLambda == .90f }
+        assertFalse(reset.sectionOpen)
+        assertNull(reset.comparisonReading)
+        session.switchLab()
+        val lab = state.first { !it.params.lesson }
+        session.tapGrip()
+        assertEquals(lab, state.value)
+    }
+
+    @Test
+    fun lessonTourStopsAndTaperHasACost() = sessionTest {
+        val session = LabSession(this, tourStepDelayMs = 20, startInLesson = true)
+        val state = session.uiState
+        session.toggleLessonTour()
+        state.first { it.lessonPlaying }
+        session.setLessonSpacing(.50f)
+        assertFalse(state.value.lessonPlaying)
+        session.toggleLessonWindow()
+        val weighted = state.first { it.params.windowFunction == WindowFunction.CHEBYSHEV }
+        assertFalse(weighted.result.lesson!!.passed)
+        session.toggleLessonTour()
+        val final = state.first { !it.lessonPlaying && it.result.lesson?.passed == true }
+        assertTrue(final.sectionOpen)
+        assertEquals(.67f, final.comparisonReading!!.params.spacingLambda, .001f)
+    }
+
+    @Test
     fun materialReusesFieldAndPinnedReferenceSurvivesTaperAndRestore() = sessionTest {
         val session = LabSession(this)
         val state = session.uiState

@@ -26,32 +26,33 @@ fun AnalyzerWindow(modifier: Modifier = Modifier) {
     val live by remember { derivedStateOf { state.value.result } }
     val reference by remember { derivedStateOf { state.value.reference } }
     var smith by remember { mutableStateOf(false) }
+    if (live.lesson != null) return LessonAnalyzer(state.value, modifier)
     val p = live.params
     val m = live.metrics
     Panel(modifier) {
         Row(horizontalArrangement = tight, verticalAlignment = Alignment.CenterVertically) {
             Label(if (smith) "阻抗分析" else "辐射方向图", Ink.white, Type.title, Modifier.weight(1f), strong = true)
-            Key("E / H", active = !smith) { smith = false }
+            Key("剖面", active = !smith) { smith = false }
             Key("Smith", active = smith) { smith = true }
         }
         if (smith) {
-            Label("教学近似   ·   50 Ω   /   ${p.frequencyGhz.fmt(3)} GHz   /   ${live.smithCurve.size} 点", Ink.amber, Type.body)
+            Label("独立 RLC 示例   ·   50 Ω   /   ${p.frequencyGhz.fmt(3)} GHz   /   ${live.smithCurve.size} 点", Ink.amber, Type.body)
             SmithPlot(live.smithCurve, Modifier.fillMaxWidth().weight(1f))
             SmithReadout(live)
         } else {
             val db = p.scaleMode == ScaleMode.LOG_DB
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Label("HPBW", Ink.soft, Type.label, mono = true)
-                Legend("E  ${m.hpbwEPlaneDeg.fmt(0)}°", Ink.cyan)
-                Legend("H  ${m.hpbwHPlaneDeg.fmt(0)}°", Ink.amber)
+                Legend("Ⅰ  ${m.hpbwEPlaneDeg.fmt(0)}°", Ink.cyan)
+                Legend("Ⅱ  ${m.hpbwHPlaneDeg.fmt(0)}°", Ink.amber)
                 Legend("-3 dB", Ink.soft, dashed = true)
                 Label(if (db) "dB" else "|E| / 峰值", Ink.soft, Type.small)
             }
             PolarPlot(live, reference, Modifier.fillMaxWidth().weight(1f))
             Label(if (reference != null) "虚线 A   /   实线 B（三维同步 A 残影）· 按峰值归一化"
                 else if (p.isDipole || p.preset == ArrayPreset.YAGI_4EL || p.preset == ArrayPreset.UCA_8EL)
-                    "垂直 E 面  /  水平 H 面      角度步长 1°"
-                else "正交切面   ·   青色 E 面与琥珀色 H 面与三维丝带同源",
+                    "垂直剖面  /  水平剖面      角度步长 1°"
+                else "几何正交剖面   ·   青色 Ⅰ / 琥珀 Ⅱ   ·   标量场",
                 Ink.soft, Type.small, Modifier.fillMaxWidth(), align = TextAlign.Center)
             Rule()
             val a = reference
@@ -76,13 +77,15 @@ private fun Legend(label: String, color: Color, dashed: Boolean = false) {
 private fun Summary(live: SimulationResult) {
     val m = live.metrics
     Row(Modifier.height(196.dp), gap, Alignment.CenterVertically) {
-        SmithPlot(live.smithCurve, Modifier.size(184.dp), compact = true)
         Column(Modifier.weight(1f), gap) {
-            Label("Smith   50 Ω  ·  教学近似", Ink.soft, Type.label)
-            Stat("S11", "${m.activeS11Db.fmt()} dB")
-            Stat("VSWR", m.activeVswr.fmt(2))
-            Rule()
-            Stat("前后比", "${m.frontToBackDb.fmt()} dB")
+            val regular = live.params.hasGratingTest
+            fun db(value: Float) = if (value <= -45f) "≤−45 dB" else "${value.fmt()} dB"
+            Label(if (regular) "全空间次峰   /   采样估计" else "主束读数", Ink.soft, Type.label)
+            if (regular) {
+                Stat("上半球次峰", db(m.frontSecondaryDb))
+                Stat("下半球最强", db(m.backPeakDb))
+            }
+            Stat("前后比", if (m.frontToBackDb >= 40f) "≥40 dB" else "${m.frontToBackDb.fmt()} dB")
         }
     }
 }
@@ -105,6 +108,7 @@ private fun Comparison(reference: SimulationResult, live: SimulationResult) {
         Label("LIVE B", Ink.cyan, Type.small, mono = true)
         val status = when {
             !p.hasGratingTest -> "不作栅瓣判定"
+            b.gratingAtHorizon -> "副本与地平线相切"
             a.hasGratingLobe && !b.hasGratingLobe -> "栅瓣消除"
             b.hasGratingLobe && !a.hasGratingLobe -> "出现栅瓣"
             b.hasGratingLobe -> "均有栅瓣"
@@ -120,9 +124,9 @@ private fun Comparison(reference: SimulationResult, live: SimulationResult) {
             Cell("B")
             Cell("Δ B-A", Ink.cyan)
         }
-        if (!p.isDipole) Diff("SLL dB", a.peakSidelobeDb, b.peakSidelobeDb)
-        Diff("E 宽 °", a.hpbwEPlaneDeg, b.hpbwEPlaneDeg)
-        Diff("H 宽 °", a.hpbwHPlaneDeg, b.hpbwHPlaneDeg)
+        if (!p.isDipole) Diff("次峰 dB", a.peakSidelobeDb, b.peakSidelobeDb)
+        Diff("Ⅰ 宽 °", a.hpbwEPlaneDeg, b.hpbwEPlaneDeg)
+        Diff("Ⅱ 宽 °", a.hpbwHPlaneDeg, b.hpbwHPlaneDeg)
         Diff("D₀ dBi", a.directivityDbi, b.directivityDbi)
     }
 }
@@ -271,7 +275,7 @@ private fun SmithReadout(result: SimulationResult) {
     Stat("Γ  中心频率", "${center.gammaReal.fmt(3)} ${if (center.gammaImag >= 0) "+" else "-"} j${abs(center.gammaImag).fmt(3)}")
     Stat("S11", "${center.s11Db.fmt()} dB")
     Stat("VSWR", center.vswr.fmt(2))
-    Label("虚线：VSWR = 2     中心十字：50 Ω 匹配", Ink.soft, Type.small)
+    Label("虚线 VSWR = 2   ·   55 Ω 串联谐振   Q = 5.2", Ink.soft, Type.small)
 }
 
 @Composable

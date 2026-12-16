@@ -119,7 +119,7 @@ object FieldOverlayGeometry {
         val phi = params.steerPhiDeg * DEG_TO_RAD
         val step = stepDeg.coerceIn(1, 120)
 
-        fun cut(samples: List<PolarSample>, start: Vec, tangent: Vec, normal: Vec, offset: Double = 0.0): RibbonMeshData {
+        fun cut(samples: List<PolarSample>, start: Vec, tangent: Vec, normal: Vec, offset: Double = 0.0, dbOffset: Float = 0f): RibbonMeshData {
             val count = (samples.size + step - 1) / step
             val out = Ribbons(4 * count, 2 * count)
             val width = normal * halfWidthMeters.toDouble()
@@ -128,7 +128,7 @@ object FieldOverlayGeometry {
                 val alpha = (sample.angleDeg - offset) * DEG_TO_RAD
                 val u = start * cos(alpha) + tangent * sin(alpha)
                 val r = RfPhysicsEngine.lobeRadius(
-                    sample.normalizedLinear, sample.relativeDb, params.scaleMode, params.dynamicRangeDb, mesh.maxRadiusMeters,
+                    sample.normalizedLinear, sample.relativeDb + dbOffset, params.scaleMode, params.dynamicRangeDb, mesh.maxRadiusMeters,
                 ) + radiusOffsetMeters
                 val center = u * r.toDouble()
                 out.vertex(center - width)
@@ -141,6 +141,15 @@ object FieldOverlayGeometry {
                 out.quad(a + 2, a + 3, b + 3, b + 2)
             }
             return out.mesh()
+        }
+
+        result.lesson?.let { r ->
+            val start = Vec(r.target, 0)
+            val normal = start.cross(Vec(r.peak, 0)).unitOrNull() ?: zAxis
+            val tangent = normal.cross(start)
+            // The chart uses the requested direction as zero. Match the surface's global peak here.
+            val strip = cut(r.cut, start, tangent, normal, dbOffset = r.targetToPeakDb)
+            return PrincipalCutRibbons(strip, strip)
         }
 
         if (!RfPhysicsEngine.isPatchUpperHemi(params)) {

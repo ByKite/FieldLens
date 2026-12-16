@@ -12,14 +12,18 @@ android {
         applicationId = "com.bykite.fieldlens"
         minSdk = 35
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "3.0.0"
 
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters.add("arm64-v8a") }
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+            resValue("string", "preview_label", "FieldLens 3 · 本地预览")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -40,6 +44,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

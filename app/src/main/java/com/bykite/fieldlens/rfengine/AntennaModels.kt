@@ -74,7 +74,7 @@ enum class WindowFunction(
     UNIFORM("uniform", "均匀加权 (Uniform)", "均匀"),
     CHEBYSHEV("chebyshev", "切比雪夫 (Dolph-Chebyshev)", "切比雪夫"),
     HAMMING("hamming", "汉明窗 (Hamming)", "汉明"),
-    BINOMIAL("binomial", "二项式 (零旁瓣)", "二项式"),
+    BINOMIAL("binomial", "二项式加权", "二项式"),
 }
 
 enum class ScaleMode(val titleZh: String) {
@@ -96,7 +96,7 @@ data class AntennaElement(
     val phaseRad: Float,
 )
 
-data class SimulationParams(
+data class SimulationParams @JvmOverloads constructor(
     val preset: ArrayPreset = ArrayPreset.PA_4X4_5G8,
     val frequencyGhz: Float = 5.8f,
     val spacingLambda: Float = 0.50f,
@@ -108,12 +108,28 @@ data class SimulationParams(
     val dynamicRangeDb: Float = 30f,
     val customElements: List<AntennaElement>? = null,
     val customName: String? = null,
+    val lesson: Boolean = false,
 )
 
 data class PolarSample(
     val angleDeg: Float,
     val normalizedLinear: Float,
     val relativeDb: Float,
+)
+
+/** Local XYZ unit directions. The cut starts at target and advances towards peak; target = 0 dB. */
+data class LessonReading(
+    val targetToPeakDb: Float,
+    val probeDb: Float,
+    val probeColumns: FloatArray, // normalized complex sums, referenced to the first column
+    val outsideDb: Float,
+    val peak: FloatArray,
+    val target: FloatArray,
+    val probe: FloatArray,
+    val cut: List<PolarSample>,
+    val peakAngleDeg: Float,
+    val horizonDeg: Float,
+    val passed: Boolean,
 )
 
 data class SmithPoint(
@@ -129,7 +145,10 @@ data class RfMetrics(
     val hpbwEPlaneDeg: Float,
     val hpbwHPlaneDeg: Float,
     val peakSidelobeDb: Float,
+    val frontSecondaryDb: Float,
+    val backPeakDb: Float,
     val hasGratingLobe: Boolean,
+    val gratingAtHorizon: Boolean,
     val gratingLobeMarginLambda: Float,
     val activeVswr: Float,
     val activeS11Db: Float,
@@ -172,6 +191,7 @@ data class SimulationResult(
     val hPlaneCut: List<PolarSample>, // 0..359 deg (azimuthal cut through peak / equator)
     val smithCurve: List<SmithPoint>, // Frequency sweep around f0 for Smith chart
     val mesh: LobeMeshData,
+    val lesson: LessonReading? = null,
 )
 
 enum class DiagnosticSeverity {

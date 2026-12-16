@@ -14,6 +14,34 @@ import kotlin.math.sqrt
 class RfPhysicsEngineTest {
 
     @Test
+    fun visibleOrdersIncludeGrazingIncidence() {
+        for (preset in listOf(ArrayPreset.PA_4X4_5G8, ArrayPreset.PA_8X8_28G, ArrayPreset.TWO_SOURCE_GRATING)) {
+            fun visible(d: Float, theta: Float = 0f, phi: Float = 0f) =
+                RfPhysicsEngine.simulate(SimulationParams(preset, spacingLambda = d,
+                    steerThetaDeg = theta, steerPhiDeg = phi)).metrics.hasGratingLobe
+            assertTrue(visible(0.97f, 2f))
+            assertTrue(visible(1f))
+            assertTrue(RfPhysicsEngine.simulate(SimulationParams(preset, spacingLambda = 1f)).metrics.gratingAtHorizon)
+            assertFalse(RfPhysicsEngine.simulate(SimulationParams(preset, spacingLambda = 1.01f)).metrics.gratingAtHorizon)
+            assertFalse(visible(Math.nextDown(1f)))
+            if (preset != ArrayPreset.TWO_SOURCE_GRATING) {
+                assertTrue(visible(0.65278f, -36f, 20f))
+                assertFalse(visible(0.65277f, 36f, 20f))
+            }
+        }
+    }
+
+    @Test
+    fun workbenchResolvesNearEqualPeaksBeforeChoosingTheCut() {
+        val p = SimulationParams(spacingLambda = 0.90f, steerThetaDeg = 36f, steerPhiDeg = 20f)
+        for ((window, width) in listOf(WindowFunction.UNIFORM to 17.43f, WindowFunction.CHEBYSHEV to 20.46f)) {
+            val result = RfPhysicsEngine.simulate(p.copy(windowFunction = window))
+            assertTrue("Wrong side: ${result.mesh.mainBeamDirX}", result.mesh.mainBeamDirX > 0.5f)
+            assertEquals(width, result.metrics.hpbwEPlaneDeg, 0.06f)
+        }
+    }
+
+    @Test
     fun gratingPresetMatchesConsoleLabel() {
         assertEquals("宽距线阵", ArrayPreset.TWO_SOURCE_GRATING.shortTitle)
     }

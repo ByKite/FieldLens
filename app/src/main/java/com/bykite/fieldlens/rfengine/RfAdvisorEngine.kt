@@ -17,14 +17,14 @@ object RfAdvisorEngine {
         val b = after.metrics
         return when {
             p.copy(windowFunction = q.windowFunction) == q ->
-                "%s → %s · SLL %.1f → %.1f dB · E 面 HPBW %.1f° → %.1f°".format(
+                "%s → %s · 次峰 %.1f → %.1f dB · 第一剖面 HPBW %.1f° → %.1f°".format(
                     Locale.US, p.windowFunction.shortTitle, q.windowFunction.shortTitle,
                     a.peakSidelobeDb, b.peakSidelobeDb, a.hpbwEPlaneDeg, b.hpbwEPlaneDeg
                 )
             a.hasGratingLobe != b.hasGratingLobe && p.copy(spacingLambda = q.spacingLambda) == q ->
-                "间距 %.2fλ → %.2fλ · %s · VSWR（教学近似）%.2f → %.2f".format(
+                "间距 %.2fλ → %.2fλ · %s · 方向性 %.1f → %.1f dBi".format(
                     Locale.US, p.spacingLambda, q.spacingLambda,
-                    if (b.hasGratingLobe) "出现栅瓣" else "栅瓣消除", a.activeVswr, b.activeVswr
+                    if (b.hasGratingLobe) "出现栅瓣" else "栅瓣消除", a.directivityDbi, b.directivityDbi
                 )
             else -> null
         }
@@ -59,8 +59,8 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "high_sidelobe",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "旁瓣电平偏高 (SLL = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)",
-                    explanationZh = "切比雪夫加权通常能压低旁瓣，但主瓣可能变宽。切换后对比 SLL 和半功率波束宽度（HPBW）。",
+                    titleZh = "全空间次峰偏高 (次峰 = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)",
+                    explanationZh = "切比雪夫加权通常能压低旁瓣，但主瓣可能变宽。切换后对比 次峰 和半功率波束宽度（HPBW）。",
                     actionLabelZh = "切换切比雪夫加权",
                     fixParams = { p -> p.copy(windowFunction = WindowFunction.CHEBYSHEV) },
                 )
@@ -74,8 +74,8 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "large_scan_angle",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "大角度扫描展宽与失配 (θ₀ = ${"%.0f".format(Locale.US, params.steerThetaDeg)}°)",
-                    explanationZh = "相控阵大角电扫时有效口径按 cos θ₀ 投影缩减，波束显著展宽且单元互耦引发有源阻抗漂移（当前 VSWR=${"%.2f".format(Locale.US, m.activeVswr)}）。",
+                    titleZh = "大角度扫描展宽 (θ₀ = ${"%.0f".format(Locale.US, params.steerThetaDeg)}°)",
+                    explanationZh = "相控阵大角电扫时有效口径按 cos θ₀ 投影缩减，第一剖面当前宽度 ${"%.1f".format(Locale.US, m.hpbwEPlaneDeg)}°。",
                     actionLabelZh = "回退扫描角至 ${"%.0f".format(Locale.US, moderated)}°",
                     fixParams = { p -> p.copy(steerThetaDeg = moderated) },
                 )
@@ -88,10 +88,8 @@ object RfAdvisorEngine {
                 RfDiagnostic(
                     id = "vswr_mismatch",
                     severity = DiagnosticSeverity.WARNING,
-                    titleZh = "有源驻波比偏高 (VSWR = ${"%.2f".format(Locale.US, m.activeVswr)})",
-                    explanationZh = "当前端口反射系数 |Γ| 偏大（S11=${"%.1f".format(Locale.US, m.activeS11Db)} dB），建议优化阵元电间距至 0.50λ 附近并控制扫描角在 ±40° 以内。",
-                    actionLabelZh = "一键恢复标准 0.50λ 匹配态",
-                    fixParams = { p -> p.copy(spacingLambda = 0.50f, steerThetaDeg = p.steerThetaDeg.coerceIn(-35f, 35f)) },
+                    titleZh = "匹配示例读数偏高 (VSWR = ${"%.2f".format(Locale.US, m.activeVswr)})",
+                    explanationZh = "当前端口反射系数 |Γ| 偏大（S11=${"%.1f".format(Locale.US, m.activeS11Db)} dB），只用于演示阻抗圆图，不能推断实际匹配。",
                 )
             )
         }
@@ -104,7 +102,7 @@ object RfAdvisorEngine {
                     severity = DiagnosticSeverity.OK,
                     titleZh = "当前没有调参建议",
                     explanationZh = "方向性系数 D₀ = ${"%.1f".format(Locale.US, m.directivityDbi)} dBi，" +
-                        "最高旁瓣 SLL = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB。教学近似：VSWR = ${"%.2f".format(Locale.US, m.activeVswr)}，S11 = ${"%.1f".format(Locale.US, m.activeS11Db)} dB。",
+                        "全空间次峰 = ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB。",
                 )
             )
         }
@@ -117,8 +115,8 @@ object RfAdvisorEngine {
             id = "lab_1_grating",
             index = 1,
             titleZh = "实验 1：消除相控阵栅瓣溢出",
-            scenarioZh = "某 5.8 GHz 线性相控阵因机械布板过宽（d = 1.25λ）在 25° 扫描时出现严重空间栅瓣，请调优参数彻底消除栅瓣并维持主瓣指向与良好匹配。",
-            goalSummaryZh = "无栅瓣溢出 + D₀ ≥ 8.0 dBi + VSWR ≤ 2.2",
+            scenarioZh = "某 5.8 GHz 线性相控阵因机械布板过宽（d = 1.25λ）在 25° 扫描时出现严重空间栅瓣，请调优参数彻底消除栅瓣并维持设定方向。",
+            goalSummaryZh = "无栅瓣溢出 + D₀ ≥ 8.0 dBi + 保持 25° / 0°",
             initialParams = SimulationParams(
                 preset = ArrayPreset.TWO_SOURCE_GRATING,
                 frequencyGhz = 5.8f,
@@ -134,12 +132,12 @@ object RfAdvisorEngine {
                 val c0 = p.customElements == null && p.preset == ArrayPreset.TWO_SOURCE_GRATING && abs(p.steerThetaDeg) >= 15f
                 val c1 = !m.hasGratingLobe
                 val c2 = m.directivityDbi >= 8.0f
-                val c3 = m.activeVswr <= 2.2f
+                val c3 = p.steerThetaDeg == 25f && p.steerPhiDeg == 0f
                 val checks = listOf(
                     "保持线性栅瓣实验阵且 |θ₀| ≥ 15° (当前 ${"%.0f".format(Locale.US, abs(p.steerThetaDeg))}°)" to c0,
                     "消除空间栅瓣溢出" to c1,
                     "主瓣方向性 D₀ ≥ 8.0 dBi (当前 ${"%.1f".format(Locale.US, m.directivityDbi)})" to c2,
-                    "端口驻波比 VSWR ≤ 2.2 (当前 ${"%.2f".format(Locale.US, m.activeVswr)})" to c3,
+                    "保留扫描设定 25° / 0°" to c3,
                 )
                 val score = (if (c0) 20 else 0) + (if (c1) 40 else 0) + (if (c2) 20 else 0) + (if (c3) 20 else 0)
                 val passed = c0 && c1 && c2 && c3
@@ -156,7 +154,7 @@ object RfAdvisorEngine {
             index = 2,
             titleZh = "实验 2：5G 毫米波低旁瓣波束成形",
             scenarioZh = "在 28 GHz 8×8 毫米波阵列上，需要将笔形主瓣电扫至 20°~40° 覆盖目标扇区，同时将最高旁瓣抑制到 -20 dB 以下避免干扰相邻基站。",
-            goalSummaryZh = "扫描角 θ₀ ∈ [20°, 40°] + SLL ≤ -20 dB + D₀ ≥ 17 dBi",
+            goalSummaryZh = "扫描角 θ₀ ∈ [20°, 40°] + 次峰 ≤ -20 dB + D₀ ≥ 17 dBi",
             initialParams = SimulationParams(
                 preset = ArrayPreset.PA_8X8_28G,
                 frequencyGhz = 28.0f,
@@ -176,7 +174,7 @@ object RfAdvisorEngine {
                 val checks = listOf(
                     "保持 8×8 毫米波阵列拓扑" to c0,
                     "电扫俯仰角 |θ₀| ∈ [20°, 40°] (当前 ${"%.0f".format(Locale.US, abs(p.steerThetaDeg))}°)" to c1,
-                    "最高旁瓣 SLL ≤ -20.0 dB (当前 ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)" to c2,
+                    "全空间次峰 ≤ -20.0 dB (当前 ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)" to c2,
                     "方向性 D₀ ≥ 17.0 dBi 且无栅瓣 (当前 ${"%.1f".format(Locale.US, m.directivityDbi)} dBi)" to c3,
                 )
                 val score = (if (c0) 15 else 0) + (if (c1) 25 else 0) + (if (c2) 35 else 0) + (if (c3) 25 else 0)
@@ -192,9 +190,9 @@ object RfAdvisorEngine {
         GuidedChallenge(
             id = "lab_3_impedance",
             index = 3,
-            titleZh = "实验 3：高增益抗失配综合调优",
-            scenarioZh = "4×4 相控阵当前处于大角扫描（55°）+ 偏大间距（0.65λ）的恶劣失配工况，请综合调优角度、间距与加权窗，恢复高增益与低驻波比。",
-            goalSummaryZh = "VSWR ≤ 1.8 + SLL ≤ -18 dB + 无栅瓣 + D₀ ≥ 13 dBi",
+            titleZh = "实验 3：方向性与次峰调优",
+            scenarioZh = "4×4 相控阵当前处于大角扫描（55°）+ 偏大间距（0.65λ），请调节间距与加权窗，在保留斜扫的同时降低次峰。",
+            goalSummaryZh = "扫描角 20°–35° + 次峰 ≤ -18 dB + 无栅瓣 + D₀ ≥ 13 dBi",
             initialParams = SimulationParams(
                 preset = ArrayPreset.PA_4X4_5G8,
                 frequencyGhz = 5.8f,
@@ -208,13 +206,13 @@ object RfAdvisorEngine {
                 val p = res.params
                 val m = res.metrics
                 val c0 = p.customElements == null && p.preset == ArrayPreset.PA_4X4_5G8
-                val c1 = m.activeVswr <= 1.8f
+                val c1 = abs(p.steerThetaDeg) in 20f..35f
                 val c2 = m.peakSidelobeDb <= -18.0f
                 val c3 = !m.hasGratingLobe && m.directivityDbi >= 13.0f
                 val checks = listOf(
                     "保持 4×4 平面相控阵拓扑" to c0,
-                    "有源驻波比 VSWR ≤ 1.80 (当前 ${"%.2f".format(Locale.US, m.activeVswr)})" to c1,
-                    "最高旁瓣 SLL ≤ -18.0 dB (当前 ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)" to c2,
+                    "保持斜扫 20° ≤ |θ₀| ≤ 35°" to c1,
+                    "全空间次峰 ≤ -18.0 dB (当前 ${"%.1f".format(Locale.US, m.peakSidelobeDb)} dB)" to c2,
                     "无栅瓣且 D₀ ≥ 13.0 dBi (当前 ${"%.1f".format(Locale.US, m.directivityDbi)} dBi)" to c3,
                 )
                 val score = (if (c0) 15 else 0) + (if (c1) 30 else 0) + (if (c2) 30 else 0) + (if (c3) 25 else 0)
@@ -223,7 +221,7 @@ object RfAdvisorEngine {
                     passed = passed,
                     score = score,
                     checklist = checks,
-                    feedbackZh = if (passed) "通关成功！相控阵已恢复低驻波、低旁瓣的最佳综合工况。" else "提示：在 4×4 相控阵上留意右侧 Smith 圆图红点是否落入绿色 VSWR=2 虚线圆内。",
+                    feedbackZh = if (passed) "通关成功！斜扫方向性与次峰电平均已达标。" else "先将扫描角调回 25°，再比较幅度窗对次峰与方向性的影响。",
                 )
             },
         ),

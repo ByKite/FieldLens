@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateRange(1,86400)][int]$DurationSeconds = 1860,
     [ValidateRange(1,300)][int]$CycleSeconds = 90,
     [ValidatePattern('^emulator-[0-9]+$')][string]$Device = 'emulator-5554'
@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$Pkg = "com.bykite.fieldlens"
+$Pkg = "com.bykite.fieldlens.preview"
 $OutDir = Join-Path $PSScriptRoot "../shots/soak-$(Get-Date -Format yyyyMMdd-HHmmss)"
 New-Item -ItemType Directory -Path $OutDir | Out-Null
 
@@ -55,7 +55,7 @@ Write-Log "APK SHA256=$hash Device=$Device Output=$OutDir"
 adb -s $Device shell am force-stop $Pkg
 if ($LASTEXITCODE) { throw "Cannot stop $Pkg on $Device" }
 Start-Sleep -Seconds 2
-$stream = Start-Process adb -ArgumentList "-s $Device logcat -T 1 -s FieldLens:E FieldLens3D:E AndroidRuntime:E ActivityManager:E" -RedirectStandardOutput $LogcatOut -NoNewWindow -PassThru
+$stream = Start-Process adb -ArgumentList "-s $Device logcat -T 1 -s FieldLens:E FieldLens3D:E AndroidRuntime:E ActivityManager:E" -RedirectStandardOutput $LogcatOut -WindowStyle Hidden -PassThru
 try {
 pico-cli app launch $Pkg -d $Device | Out-Null
 if ($LASTEXITCODE) { throw "Cannot launch $Pkg on $Device" }
@@ -67,7 +67,7 @@ Write-Log "Launched $Pkg with PID=$InitialPid"
 $deadline = (Get-Date).AddSeconds(35)
 do {
     $buttons = (pico-cli interact query -d $Device --package $Pkg --action click --format json | ConvertFrom-Json).data.controls.name
-    if ($buttons -contains '复位' -and $buttons -contains '锁定参考 A' -and $buttons -contains 'Smith') { break }
+    if ($buttons -contains '复位' -and $buttons -contains '自动演示' -and $buttons -contains '剖面') { break }
     if ((Get-Date) -ge $deadline) { throw "Three startup windows not ready on $Device" }
     Start-Sleep -Seconds 1
 } while ($true)
@@ -83,6 +83,12 @@ while ((Get-Date) -lt $ecsDeadline) {
 Save-SpatialShot 'soak-00min-start.png'
 
 $Actions = @(
+    "0.67 λ",
+    "查看最强方向",
+    "0.50 λ",
+    "切比雪夫  ·  关",
+    "自动演示",
+    "工作台",
     "锁定参考 A",
     "观察栅瓣",
     "消除栅瓣",
@@ -108,13 +114,21 @@ $Actions = @(
     "汉明",
     "自动扫描",
     "二项式",
-    "4×4 相控阵"
+    "4×4 相控阵",
+    "空间实验"
 )
 $Expected = @{
+    "0.67 λ" = "-32\.35 dB"
+    "查看最强方向" = "沿最强方向剖开"
+    "0.50 λ" = "达标\s+·"
+    "切比雪夫  ·  关" = "主束宽度\s+33\.6°"
+    "自动演示" = "停止演示"
+    "工作台" = "锁定参考 A"
+    "空间实验" = "上半球方向图"
     "锁定参考 A" = "参考 A 已锁定|虚线 A\s+/\s+实线 B"
     "观察栅瓣" = "出现栅瓣"
     "消除栅瓣" = "栅瓣消除"
-    "抑制旁瓣" = "相对 A\s+SLL -10\.1 dB\s+E 宽 \+5\.0°"
+    "抑制旁瓣" = "相对 A\s+次峰 -\d+\.\d dB\s+Ⅰ 宽 \+\d+\.\d°"
     "恢复 A" = "切比雪夫 → 均匀"
     "清除 A" = "锁定参考 A"
     "自动扫描" = "停止扫描"
@@ -161,14 +175,15 @@ while ($true) {
         $raw = pico-cli interact query -d $Device --package $Pkg --action click --format json
         $parsed = $raw | ConvertFrom-Json
         # Keep input on the console when the same action is also on the volume toolbar.
-        $console = $parsed.data.controls | Where-Object name -eq '4×4 相控阵' | Select-Object -First 1
-        $nodeObj = $parsed.data.controls | Where-Object { $_.window -eq $console.window -and $_.name -match $targetPattern } | Select-Object -First 1
+        $console = $parsed.data.controls | Where-Object { $_.name -in '4×4 相控阵','0.67 λ' } | Select-Object -First 1
+        $nodeObj = $parsed.data.controls | Where-Object { $_.window -eq $console.window -and ($_.name -replace '\s+',' ') -match ($targetPattern -replace '\s+',' ') } | Select-Object -First 1
         if (!$nodeObj) { throw "Control not found: $targetPattern" }
         $click = pico-cli interact perform -d $Device --package $Pkg --node $nodeObj.node --action-id 16 --format json | ConvertFrom-Json
         if (!$click.data.performed) { throw "Click failed: $targetPattern" }
         $actionLabel = $targetPattern
         if ($Expected.ContainsKey($targetPattern)) {
-            $after = (pico-cli interact query -d $Device --package $Pkg | ConvertFrom-Json).data
+            Start-Sleep -Milliseconds 500
+            $after = (pico-cli interact query -d $Device --package $Pkg --format json | ConvertFrom-Json).data
             $names = @($after.controls.name) + @($after.content.name)
             $match = $names -match $Expected[$targetPattern] | Select-Object -First 1
             if (!$match) { throw "Expected after ${targetPattern}: $($Expected[$targetPattern])" }

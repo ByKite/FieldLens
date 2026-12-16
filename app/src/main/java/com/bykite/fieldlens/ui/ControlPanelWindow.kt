@@ -23,6 +23,7 @@ import kotlin.math.*
 @Composable
 fun ControlPanelWindow(modifier: Modifier = Modifier) {
     val state by FieldLensStore.uiState.collectAsState()
+    if (state.result.lesson != null) return LessonControls(state, modifier)
     val p = state.params
     val m = state.result.metrics
     val custom = p.customElements != null
@@ -30,20 +31,20 @@ fun ControlPanelWindow(modifier: Modifier = Modifier) {
     var settings by remember { mutableStateOf(false) }
     Panel(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
-            Box(Modifier.size(56.dp)) { Cuts(state.result, p.scaleMode, p.dynamicRangeDb, reference = false, miniature = true) }
             Column(Modifier.weight(1f)) {
-                Label("FieldLens", Ink.white, Type.title, strong = true)
+                Label("FieldLens", Ink.white, Type.section, strong = true)
                 Label("${p.frequencyGhz.fmt(if (p.frequencyGhz < 1) 3 else 2)} GHz · ${m.elementCount} 阵元", Ink.soft, Type.small)
             }
+            Key("空间实验", primary = true) { FieldLensStore.switchLab() }
             WindowKey(Instrument.FIELD)
             WindowKey(Instrument.ANALYZER)
             WindowKey(Instrument.LAB)
         }
         Row(Modifier.fillMaxWidth().background(Ink.canvas, wellShape).padding(16.dp, 14.dp)) {
             Reading("D₀  dBi", m.directivityDbi.fmt())
-            Reading("E 宽  °", m.hpbwEPlaneDeg.fmt(0))
-            Reading("SLL  dB", if (p.isDipole) "—" else m.peakSidelobeDb.fmt())
-            Reading("VSWR 教学近似", m.activeVswr.fmt(2))
+            Reading("Ⅰ 宽  °", m.hpbwEPlaneDeg.fmt(0))
+            Reading("次峰 dB", if (p.isDipole) "—" else m.peakSidelobeDb.fmt())
+            Reading("Ⅱ 宽  °", m.hpbwHPlaneDeg.fmt(0))
         }
         Experiment(state)
         Rule()
@@ -133,10 +134,11 @@ private fun Experiment(state: FieldLensUiState) {
     }
     val message = when {
         state.demoTourCaption != null -> state.demoTourCaption
+        state.result.metrics.gratingAtHorizon -> "副本中心恰在地平线，贴片模型在此方向为零。"
         fix != null -> "出现栅瓣 · 间距过大，多个方向同时同相叠加。"
         state.autoSweepEnabled -> "自动扫描中 · 手动调参即停扫"
         a != null && tapered && a.params.windowFunction != p.windowFunction ->
-            "相对 A   SLL ${(state.result.metrics.peakSidelobeDb - a.metrics.peakSidelobeDb).delta()} dB   E 宽 ${(state.result.metrics.hpbwEPlaneDeg - a.metrics.hpbwEPlaneDeg).delta()}°"
+            "相对 A   次峰 ${(state.result.metrics.peakSidelobeDb - a.metrics.peakSidelobeDb).delta()} dB   Ⅰ 宽 ${(state.result.metrics.hpbwEPlaneDeg - a.metrics.hpbwEPlaneDeg).delta()}°"
         state.comparison != null -> state.comparison
         a != null -> "参考 A 已锁定 · 三维叠加 A 残影，分析仪虚线保留 A"
         p.hasGratingTest -> "锁定参考 A，或点「自动演示」看离面栅瓣与 3D 残影对照。"
@@ -171,7 +173,7 @@ private fun DisplaySettings(state: FieldLensUiState) {
             }
         }
         Row(horizontalArrangement = tight) {
-            Key("E/H 切面", Modifier.weight(1f), active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
+            Key("正交剖面", Modifier.weight(1f), active = state.showCutPlanes) { FieldLensStore.toggleCutPlanes() }
             Key("参考残影", Modifier.weight(1f), active = state.showReferenceGhost) { FieldLensStore.toggleReferenceGhost() }
             Key("相位色", Modifier.weight(1f), active = state.showPhaseColors) { FieldLensStore.togglePhaseColors() }
         }
@@ -179,7 +181,7 @@ private fun DisplaySettings(state: FieldLensUiState) {
             Key("坐标环", Modifier.weight(1f), active = state.showCutRings) { FieldLensStore.toggleCutRings() }
             Key("悬浮读数", Modifier.weight(1f), active = state.showFloatingBadge) { FieldLensStore.toggleFloatingBadge() }
         }
-        Label("青 E / 琥珀 H 随主瓣偏转；残影示 A 三维轮廓；贴片高示幅度、色示电扫相位。", Ink.soft, Type.small, lines = 2)
+        Label("青色 Ⅰ、琥珀 Ⅱ 为正交剖面。白色轮廓标出 A。阵元高度表示幅度，颜色表示相位。", Ink.soft, Type.small, lines = 2)
         Label("仿真更新 #${state.simulationCount}    运行 ${state.uptimeSeconds} s", Ink.muted, Type.small, mono = true)
         state.statusMessage?.let { Label(it, Ink.soft, Type.small, lines = 1) }
     }
@@ -215,9 +217,9 @@ private fun FixedPattern(state: FieldLensUiState) {
 }
 
 @Composable
-private fun ScaleControl(
+internal fun ScaleControl(
     name: String, value: Float, range: ClosedFloatingPointRange<Float>, step: Float,
-    reference: Float?, alert: Boolean = false, set: (Float) -> Unit,
+    reference: Float?, alert: Boolean = false, hint: String? = null, set: (Float) -> Unit,
 ) {
     val spacing = step < 1f
     val color = if (alert) Ink.fault else Ink.cyan
@@ -228,7 +230,7 @@ private fun ScaleControl(
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Label(name, Ink.soft, Type.body, Modifier.width(144.dp))
-            Label(if (spacing && reference != null) "保守参考 ${reference.fmt(2)}λ"
+            Label(hint ?: if (spacing && reference != null) "保守参考 ${reference.fmt(2)}λ"
                 else if (spacing) "不判定规则栅瓣" else "${range.start.fmt(0)}°  /  ${range.endInclusive.fmt(0)}°",
                 Ink.muted, Type.small, Modifier.weight(1f))
             Label(display, if (alert) Ink.fault else Ink.white, Type.section, mono = true, strong = true)

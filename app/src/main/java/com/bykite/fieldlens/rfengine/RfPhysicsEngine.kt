@@ -3,15 +3,15 @@ package com.bykite.fieldlens.rfengine
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.cosh
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -40,6 +40,29 @@ object RfPhysicsEngine {
         val y = DoubleArray(rows * cols)
         val z = DoubleArray(rows * cols)
 
+        // Clenshaw-Curtis in cos(theta) on the existing mesh, including both poles.
+        val solidAngle = DoubleArray(rows) { i ->
+            val n = rows - 1
+            var w = 1.0
+            for (k in 2..n step 2) {
+                val scale = if (k == n) 1.0 else 2.0
+                w -= scale * cos(k * PI * i / n) / (k * k - 1)
+            }
+            w * (if (i == 0 || i == n) 1 else 2) / n * TWO_PI / (cols - 1)
+        }
+
+        fun isLocalPeak(values: DoubleArray, i: Int, j: Int): Boolean {
+            val center = values[i * cols + j]
+            val left = if (j == 0) cols - 2 else j - 1
+            val right = if (j == cols - 2) 0 else j + 1
+            for (row in i - 1..i + 1) {
+                val offset = row * cols
+                if (values[offset + j] > center || values[offset + left] > center ||
+                    values[offset + right] > center) return false
+            }
+            return true
+        }
+
         init {
             val dTheta = PI / (rows - 1)
             val dPhi = TWO_PI / (cols - 1)
@@ -59,7 +82,7 @@ object RfPhysicsEngine {
 
     fun simulate(
         params: SimulationParams,
-        thetaSteps: Int = 44,
+        thetaSteps: Int = if (params.lesson) 48 else 44,
         phiSteps: Int = 68,
         maxRadiusMeters: Float = 0.36f,
     ): SimulationResult {
@@ -78,7 +101,6 @@ object RfPhysicsEngine {
         val dirZ = grid.z
 
         val dTheta = PI / safeThetaSteps
-        val dPhi = TWO_PI / safePhiSteps
 
         var maxField = 0.0
         var peakIdx = 0
@@ -95,43 +117,55 @@ object RfPhysicsEngine {
                 }
             }
         }
-        // Symmetric peaks can differ by a few ulps. Preserve the direct sum's scan order.
-        if (field.planar != null) {
-            val threshold = maxField - 1e-12 * elements.size
-            maxField = 0.0
-            for (idx in fieldMag.indices) {
-                if (fieldMag[idx] < threshold || idx in 1 until cols) continue
-                val exact = directFactor(dirX[idx], dirY[idx], dirZ[idx], elements) *
-                    elementFactor(field.kind, dirY[idx], (idx / cols) * dTheta)
-                if (exact > maxField) {
-                    maxField = exact
-                    peakIdx = idx
-                }
+        val theta0SignedRad = params.steerThetaDeg * DEG_TO_RAD
+        val phi0Rad = params.steerPhiDeg * DEG_TO_RAD
+        val lesson = params.lesson && params.preset == ArrayPreset.PA_4X4_5G8 &&
+            params.customElements == null && params.steerThetaDeg == 36f && params.steerPhiDeg == 20f
+        val regular = field.planar != null ||
+            (params.customElements == null && params.preset == ArrayPreset.TWO_SOURCE_GRATING)
+        var beam = Peak(dirX[peakIdx], dirY[peakIdx], dirZ[peakIdx], maxField)
+        val u = sin(theta0SignedRad) * cos(phi0Rad)
+        val v = if (field.planar == null) 0.0 else sin(theta0SignedRad) * sin(phi0Rad)
+        val target = if (lesson) field.upperPoint(u, v) else null
+        if (regular) {
+            val d = params.spacingLambda.coerceIn(0.15f, 2f).toDouble()
+            // Fold the steering direction to the order closest to broadside. Grid ranking alone
+            // can reverse two nearly equal beams when only one lands on a mesh vertex.
+            val foldedU = u - round(u * d) / d
+            val foldedV = v - round(v * d) / d
+            val primary = field.refine(foldedU, foldedV)
+            val sampled = field.refine(beam.x, beam.z)
+            val global = if (sampled.value > primary.value * (1.0 + EPS)) sampled else primary
+            beam = when {
+                !lesson -> global
+                foldedU == u && foldedV == v -> primary
+                else -> field.refine(u, v)
             }
+            maxField = max(global.value, beam.value)
+        }
+        val outside = target?.let { field.outsidePeak(it, phi0Rad, grid, fieldMag) }
+        if (outside != null) {
+            maxField = max(maxField, outside.value)
         }
         // Relative field strength must not depend on the absolute excitation scale.
         val normDenom = if (maxField > 0.0) maxField else 1.0
 
         // 1. Numerical Spherical Integration for Directivity D0 = 4*pi * U_max / Prad
         var radiatedPowerIntegral = 0.0
-        for (i in 0 until safeThetaSteps) {
-            val thetaMid = (i + 0.5) * dTheta
-            val sinMid = sin(thetaMid)
+        for (i in 0 until rows) {
+            var rowPower = 0.0
             for (j in 0 until safePhiSteps) {
-                val e00 = fieldMag[i * cols + j] / normDenom
-                val e10 = fieldMag[(i + 1) * cols + j] / normDenom
-                val e01 = fieldMag[i * cols + (j + 1)] / normDenom
-                val e11 = fieldMag[(i + 1) * cols + (j + 1)] / normDenom
-                val uAvg = 0.25 * (e00 * e00 + e10 * e10 + e01 * e01 + e11 * e11)
-                radiatedPowerIntegral += uAvg * sinMid * dTheta * dPhi
+                val amplitude = fieldMag[i * cols + j] / normDenom
+                rowPower += amplitude * amplitude
             }
+            radiatedPowerIntegral += rowPower * grid.solidAngle[i]
         }
         val directivityLinear = if (radiatedPowerIntegral > EPS) (4.0 * PI) / radiatedPowerIntegral else 1.0
         val directivityDbi = (10.0 * log10(max(directivityLinear, 1.0))).toFloat().coerceIn(0f, 38f)
 
-        val peakUx = dirX[peakIdx]
-        val peakUy = dirY[peakIdx]
-        val peakUz = dirZ[peakIdx]
+        val peakUx = beam.x
+        val peakUy = beam.y
+        val peakUz = beam.z
 
         // 2. Front-to-Back Ratio
         val backField = field.magnitude(
@@ -143,7 +177,7 @@ object RfPhysicsEngine {
         val frontToBackDb = (-20.0 * log10(max(backField, 1e-2))).toFloat().coerceIn(0f, 40f)
 
         // 3. E-Plane & H-Plane Principal Polar Cuts passing through the actual main beam peak
-        val cutPhiRad = params.steerPhiDeg * DEG_TO_RAD
+        val cutPhiRad = phi0Rad
         val ePlaneCut = sampleEPlaneCut(
             params = params,
             cutPhiRad = cutPhiRad,
@@ -162,56 +196,39 @@ object RfPhysicsEngine {
             normDenom = normDenom,
         )
 
-        val hpbwE = computeHpbwDeg(ePlaneCut)
-        val hpbwH = if (field.kind == ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE) 360f else computeHpbwDeg(hPlaneCut)
+        val hpbwE = computeHpbwDeg(ePlaneCut, if (regular) params.steerThetaDeg.roundToInt() else null)
+        val hpbwH = if (field.kind == ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE) 360f
+            else computeHpbwDeg(hPlaneCut, if (regular) 0 else null)
 
-        // 4. Peak Sidelobe Level (SLL) & Grating Lobe Detection
-        val mainExclusionAngleRad = computeMainLobeExclusionRad(field.kind, hpbwE, hpbwH)
-        val cosExclusion = cos(mainExclusionAngleRad)
-        var maxSecondaryLinear = 0.0
-
-        for (i in 1 until safeThetaSteps) {
+        // Secondary grid maxima outside the beam exclusion cone. Keep the back hemisphere
+        // separate so that the patch model's back lobe cannot be mistaken for a sidelobe.
+        val cosExclusion = cos(computeMainLobeExclusionRad(field.kind, hpbwE, hpbwH))
+        var frontSecondary = 0.0
+        var backPeak = 0.0
+        var secondary = 0.0
+        for (i in 0..safeThetaSteps) {
             for (j in 0 until safePhiSteps) {
                 val idx = i * cols + j
                 val c = fieldMag[idx] / normDenom
+                if (dirY[idx] < 0) backPeak = max(backPeak, c)
+                if (i == 0 || i == safeThetaSteps || c <= frontSecondary && c <= secondary) continue
                 val dot = dirX[idx] * peakUx + dirY[idx] * peakUy + dirZ[idx] * peakUz
-                if (dot >= cosExclusion) continue
-
-                // Check 8-neighborhood local maximum on spherical grid
-                val jm = if (j == 0) safePhiSteps - 1 else j - 1
-                val jp = if (j == safePhiSteps - 1) 0 else j + 1
-                val isLocalPeak =
-                    c >= fieldMag[(i - 1) * cols + j] / normDenom &&
-                        c >= fieldMag[(i + 1) * cols + j] / normDenom &&
-                        c >= fieldMag[i * cols + jm] / normDenom &&
-                        c >= fieldMag[i * cols + jp] / normDenom &&
-                        c >= fieldMag[(i - 1) * cols + jm] / normDenom &&
-                        c >= fieldMag[(i - 1) * cols + jp] / normDenom &&
-                        c >= fieldMag[(i + 1) * cols + jm] / normDenom &&
-                        c >= fieldMag[(i + 1) * cols + jp] / normDenom
-
-                if (isLocalPeak && c > maxSecondaryLinear) {
-                    maxSecondaryLinear = c
-                }
+                if (dot >= cosExclusion || !grid.isLocalPeak(fieldMag, i, j)) continue
+                secondary = max(secondary, c)
+                if (dirY[idx] >= 0) frontSecondary = max(frontSecondary, c)
             }
         }
-        val peakSidelobeDb = if (maxSecondaryLinear <= 1e-4) {
-            -45f
-        } else {
-            (20.0 * log10(maxSecondaryLinear)).toFloat().coerceIn(-45f, 0f)
-        }
+        if (field.kind == ElementPatternKind.PATCH_UPPER_HEMI && peakUy > 0) secondary = max(frontSecondary, backPeak)
+        fun peakDb(level: Double) = (20.0 * log10(max(level, EPS))).toFloat().coerceIn(-45f, 0f)
 
-        val theta0SignedRad = params.steerThetaDeg * DEG_TO_RAD
-        val phi0Rad = params.steerPhiDeg * DEG_TO_RAD
         val gratingMargin = (1.0 / (1.0 + abs(sin(theta0SignedRad)))).toFloat()
-        val hasGratingLobe = detectGratingLobe(
+        val replicaRadius = nearestReplicaRadius(
             params = params,
             theta0SignedRad = theta0SignedRad,
             phi0Rad = phi0Rad,
         )
 
-        // 5. Active Scan Impedance & Smith Chart Curve (RLC + Scan Blindness Approximation)
-        val smithCurve = buildSmithCurve(params, hasGratingLobe)
+        // Independent illustrative load, not inferred from the array pattern.
         val centerSmith = smithCurve[smithCurve.size / 2]
 
         // 6. Pole-Safe 3D Spherical Lobe Mesh Generation
@@ -234,8 +251,11 @@ object RfPhysicsEngine {
             directivityDbi = directivityDbi,
             hpbwEPlaneDeg = hpbwE,
             hpbwHPlaneDeg = hpbwH,
-            peakSidelobeDb = peakSidelobeDb,
-            hasGratingLobe = hasGratingLobe,
+            peakSidelobeDb = peakDb(secondary),
+            frontSecondaryDb = peakDb(frontSecondary),
+            backPeakDb = peakDb(backPeak),
+            hasGratingLobe = replicaRadius <= 1.0,
+            gratingAtHorizon = replicaRadius == 1.0,
             gratingLobeMarginLambda = gratingMargin,
             activeVswr = centerSmith.vswr,
             activeS11Db = centerSmith.s11Db,
@@ -251,6 +271,7 @@ object RfPhysicsEngine {
             hPlaneCut = hPlaneCut,
             smithCurve = smithCurve,
             mesh = mesh,
+            lesson = if (target != null && outside != null) field.lessonReading(target, outside, metrics, normDenom) else null,
         )
     }
 
@@ -461,6 +482,11 @@ object RfPhysicsEngine {
         }
     }
 
+    private class Peak(val x: Double, val y: Double, val z: Double, val value: Double) {
+        fun dot(other: Peak) = x * other.x + y * other.y + z * other.z
+        fun vector() = floatArrayOf(x.toFloat(), y.toFloat(), z.toFloat())
+    }
+
     private class Field(params: SimulationParams) {
         val elements = buildElements(params)
         val kind = resolveElementPattern(params)
@@ -476,6 +502,127 @@ object RfPhysicsEngine {
 
         fun magnitude(ux: Double, uy: Double, uz: Double, theta: Double): Double =
             factor(ux, uy, uz) * elementFactor(kind, uy, theta)
+
+        fun upperPoint(x: Double, z: Double): Peak {
+            val y = sqrt(max(0.0, 1.0 - x * x - z * z))
+            return Peak(x, y, z, factor(x, y, z) * patchFactor(y))
+        }
+
+        // Search in direction cosines so the pole and the azimuth seam are ordinary points.
+        fun refine(seedX: Double, seedZ: Double): Peak {
+            var x = seedX
+            var z = seedZ
+            var best = upperPoint(x, z).value
+            var step = 0.04
+            fun tryPoint(u: Double, v: Double) {
+                val r2 = u * u + v * v
+                if (r2 >= 1.0) return
+                val y = sqrt(1.0 - r2)
+                val value = factor(u, y, v) * patchFactor(y)
+                if (value > best) {
+                    x = u
+                    z = v
+                    best = value
+                }
+            }
+            while (step > 1e-6) {
+                val before = best
+                tryPoint(x - step, z)
+                tryPoint(x + step, z)
+                tryPoint(x, z - step)
+                tryPoint(x, z + step)
+                if (!(best > before)) step *= 0.5
+            }
+            return upperPoint(x, z)
+        }
+
+        fun outsidePeak(target: Peak, phi: Double, grid: DirectionGrid, values: DoubleArray): Peak {
+            // A constrained maximum can lie on the 45° circle without being a spherical peak.
+            // This entire circle is above the horizon (36° + 45°); the horizon itself has zero gain.
+            val c = cos(45.0 * DEG_TO_RAD)
+            val (e, h) = buildPrincipalCutBasis(phi, target.x, target.y, target.z)
+            fun boundary(a: Double): Peak {
+                val ca = cos(a)
+                val sa = sin(a)
+                return upperPoint(c * (target.x + ca * e[0] + sa * h[0]),
+                    c * (target.z + ca * e[2] + sa * h[2]))
+            }
+            var angle = 0.0
+            var best = boundary(angle)
+            var step = 2.0 * DEG_TO_RAD
+            for (i in 1 until 180) {
+                val candidate = boundary(i * step)
+                if (candidate.value > best.value) {
+                    angle = i * step
+                    best = candidate
+                }
+            }
+            repeat(12) {
+                step *= 0.5
+                val left = boundary(angle - step)
+                val right = boundary(angle + step)
+                if (left.value > best.value && left.value >= right.value) {
+                    angle -= step
+                    best = left
+                } else if (right.value > best.value) {
+                    angle += step
+                    best = right
+                }
+            }
+            for (i in 1..(grid.rows - 1) / 2) {
+                for (j in 0 until grid.cols - 1) {
+                    val k = i * grid.cols + j
+                    if (!grid.isLocalPeak(values, i, j)) continue
+                    val peak = refine(grid.x[k], grid.z[k])
+                    if (peak.dot(target) <= c && peak.value > best.value) best = peak
+                }
+            }
+            return best
+        }
+
+        fun lessonReading(target: Peak, peak: Peak, metrics: RfMetrics, norm: Double): LessonReading {
+            val probe = upperPoint(target.x - 1.0 / 0.90, target.z)
+            val columns = FloatArray(8)
+            val sum = elements.sumOf { it.amplitude.toDouble() }
+            fun phase(e: AntennaElement) = TWO_PI * (e.xLambda * probe.x + e.zLambda * probe.z) + e.phaseRad
+            val zero = phase(elements.first())
+            for ((i,e) in elements.withIndex()) {
+                val offset = i / 4 * 2
+                val a = phase(e) - zero
+                columns[offset] += (cos(a) * e.amplitude / sum).toFloat()
+                columns[offset + 1] += (sin(a) * e.amplitude / sum).toFloat()
+            }
+            val dot = peak.dot(target)
+            val angle = acos(dot)
+            val s = sin(angle)
+            val tx = (peak.x - dot * target.x) / s
+            val ty = (peak.y - dot * target.y) / s
+            val tz = (peak.z - dot * target.z) / s
+            fun db(ratio: Double) = (20.0 * log10(max(ratio, EPS))).toFloat()
+            val outsideDb = db(peak.value / target.value)
+            val cut = List(360) { deg ->
+                val ca = cos(deg * DEG_TO_RAD)
+                val sa = sin(deg * DEG_TO_RAD)
+                val x = ca * target.x + sa * tx
+                val y = ca * target.y + sa * ty
+                val z = ca * target.z + sa * tz
+                val ratio = factor(x, y, z) * patchFactor(y) / target.value
+                PolarSample(deg.toFloat(), ratio.toFloat(), db(ratio))
+            }
+            return LessonReading(
+                targetToPeakDb = db(target.value / norm),
+                probeDb = db(probe.value / target.value),
+                probeColumns = columns,
+                outsideDb = outsideDb,
+                peak = peak.vector(),
+                target = target.vector(),
+                probe = probe.vector(),
+                cut = cut,
+                peakAngleDeg = (angle * RAD_TO_DEG).toFloat(),
+                horizonDeg = (kotlin.math.atan2(target.y, -ty) * RAD_TO_DEG).toFloat(),
+                passed = !metrics.hasGratingLobe && outsideDb <= -9f && metrics.hpbwEPlaneDeg <= 31f,
+            )
+        }
     }
 
     // Opposite elements are conjugates. Each mirrored quartet contributes
@@ -569,15 +716,15 @@ object RfPhysicsEngine {
         return hypot(re, im)
     }
 
+    private fun patchFactor(uy: Double) = if (uy > 0.0) uy.pow(0.85) else 0.08 * abs(uy)
+
     private fun elementFactor(patternKind: ElementPatternKind, uy: Double, theta: Double): Double {
         return when (patternKind) {
             ElementPatternKind.VERTICAL_HALF_WAVE_DIPOLE -> {
                 val s = sin(theta)
                 if (abs(s) < 1e-4) 0.0 else abs(cos(0.5 * PI * cos(theta)) / s)
             }
-            ElementPatternKind.PATCH_UPPER_HEMI -> {
-                if (uy > 0.0) uy.pow(0.85) else 0.08 * abs(uy)
-            }
+            ElementPatternKind.PATCH_UPPER_HEMI -> patchFactor(uy)
             ElementPatternKind.ISOTROPIC_MILD_VERTICAL -> {
                 0.35 + 0.65 * abs(sin(theta)).pow(0.35)
             }
@@ -592,33 +739,29 @@ object RfPhysicsEngine {
     /**
      * Exact reciprocal-lattice visible-space grating lobe detector.
      * - 2D square planar arrays (4x4, 8x8): checks if any non-zero order (m,n)!=(0,0) satisfies
-     *   hypot(u0 + m/d, v0 + n/d) <= 0.995 in visible direction-cosine space.
+     *   hypot(u0 + m/d, v0 + n/d) <= 1 in visible direction-cosine space, including tangency.
      * - 1D linear x-axis array (TWO_SOURCE_GRATING): checks m!=0 along u = u0 + m/d.
      */
-    private fun detectGratingLobe(
+    private fun nearestReplicaRadius(
         params: SimulationParams,
         theta0SignedRad: Double,
         phi0Rad: Double,
-    ): Boolean {
-        if (params.customElements != null) return false
+    ): Double {
+        if (params.customElements != null) return Double.POSITIVE_INFINITY
         val d = params.spacingLambda.coerceIn(0.15f, 2f).toDouble()
         val u0 = sin(theta0SignedRad) * cos(phi0Rad)
         val v0 = sin(theta0SignedRad) * sin(phi0Rad)
         return when (params.preset) {
             ArrayPreset.PA_4X4_5G8, ArrayPreset.PA_8X8_28G -> {
-                var minOrderRadius = Double.POSITIVE_INFINITY
-                for (m in -2..2) {
-                    for (n in -2..2) {
-                        if (m == 0 && n == 0) continue
-                        val r = hypot(u0 + m / d, v0 + n / d)
-                        if (r < minOrderRadius) minOrderRadius = r
-                    }
+                var nearest = Double.POSITIVE_INFINITY
+                for (m in -2..2) for (n in -2..2) {
+                    if (m == 0 && n == 0) continue
+                    nearest = minOf(nearest, hypot(u0 + m / d, v0 + n / d))
                 }
-                minOrderRadius <= 0.995
+                nearest
             }
-            // A line array constrains only u. The duplicate beam can appear at v = 0.
-            ArrayPreset.TWO_SOURCE_GRATING -> (1.0 / d - abs(u0)) <= 0.995
-            else -> false
+            ArrayPreset.TWO_SOURCE_GRATING -> abs(1.0 / d - abs(u0))
+            else -> Double.POSITIVE_INFINITY
         }
     }
 
@@ -737,27 +880,20 @@ object RfPhysicsEngine {
         return doubleArrayOf(ex, ey, ez) to doubleArrayOf(hx, hy, hz)
     }
 
-    private fun computeHpbwDeg(cut: List<PolarSample>): Float {
-        if (cut.isEmpty()) return 0f
-        var peakIdx = 0
-        var peakDb = -100f
-        for (i in cut.indices) {
-            if (cut[i].relativeDb > peakDb) {
-                peakDb = cut[i].relativeDb
-                peakIdx = i
-            }
-        }
-        val threshold = peakDb - 3.01f
+    private fun computeHpbwDeg(cut: List<PolarSample>, center: Int? = null): Float {
         val n = cut.size
-        var leftSteps = 0
-        while (leftSteps < n / 2 && cut[(peakIdx - leftSteps + n) % n].relativeDb >= threshold) {
-            leftSteps++
+        val peakIdx = center?.mod(n) ?: cut.indices.maxBy { cut[it].relativeDb }
+        val threshold = cut[peakIdx].relativeDb - 3.0103f
+        fun crossing(direction: Int): Float {
+            var previous = cut[peakIdx].relativeDb
+            for (step in 1..n / 2) {
+                val current = cut[(peakIdx + direction * step + n) % n].relativeDb
+                if (current < threshold) return step - 1 + (previous - threshold) / (previous - current)
+                previous = current
+            }
+            return n * 0.5f
         }
-        var rightSteps = 0
-        while (rightSteps < n / 2 && cut[(peakIdx + rightSteps) % n].relativeDb >= threshold) {
-            rightSteps++
-        }
-        return (leftSteps + rightSteps).toFloat().coerceIn(2f, 360f)
+        return crossing(-1) + crossing(1)
     }
 
     private fun computeMainLobeExclusionRad(
@@ -771,61 +907,17 @@ object RfPhysicsEngine {
         return (bw * 1.25 * DEG_TO_RAD).coerceIn(0.18, 1.05)
     }
 
-    /**
-     * Generates a 25-point Smith Chart trajectory around center frequency f0,
-     * incorporating realistic phased-array scan-angle impedance drift (1 / cos(theta0))
-     * and mutual coupling perturbation at tight or grating spacing.
-     */
-    private fun buildSmithCurve(params: SimulationParams, hasGratingLobe: Boolean): List<SmithPoint> {
-        val theta0Rad = abs(params.steerThetaDeg) * DEG_TO_RAD
-        val scanPenalty = if (params.preset.supportsSteering || params.customElements != null) {
-            val cosT = cos(theta0Rad).coerceAtLeast(0.35)
-            (1.0 / cosT - 1.0) * 0.42
-        } else {
-            0.0
-        }
-        val spacingPenalty = when {
-            params.spacingLambda < 0.35f -> (0.35 - params.spacingLambda) * 1.15
-            hasGratingLobe -> 0.24
-            else -> 0.0
-        }
-        val qFactor = when (params.preset) {
-            ArrayPreset.PA_8X8_28G -> 6.5
-            ArrayPreset.PA_4X4_5G8 -> 5.2
-            ArrayPreset.YAGI_4EL -> 7.0
-            else -> 4.2
-        }
-
-        // Normalized active input resistance & reactance shift at f0
-        val r0 = (1.02 + scanPenalty * 0.9 + spacingPenalty * 0.85).coerceIn(0.45, 3.2)
-        val x0 = (0.06 + scanPenalty * 0.75 + spacingPenalty * 0.65)
-
-        val count = 25
-        return List(count) { idx ->
-            val df = -0.12 + 0.24 * (idx / (count - 1.0)) // -12% .. +12% frequency sweep
-            val r = (r0 / (1.0 + (df * qFactor * 0.55).pow(2))).coerceAtLeast(0.15)
-            val x = x0 + 2.0 * qFactor * df
-
-            // Complex reflection coefficient Gamma = (Z - 1) / (Z + 1)
-            val numRe = r - 1.0
-            val numIm = x
-            val denRe = r + 1.0
-            val denIm = x
-            val denMagSq = max(denRe * denRe + denIm * denIm, EPS)
-            val gRe = ((numRe * denRe + numIm * denIm) / denMagSq).coerceIn(-0.98, 0.98)
-            val gIm = ((numIm * denRe - numRe * denIm) / denMagSq).coerceIn(-0.98, 0.98)
-            val gammaMag = hypot(gRe, gIm).coerceIn(0.005, 0.96)
-            val vswr = ((1.0 + gammaMag) / (1.0 - gammaMag)).toFloat().coerceIn(1.01f, 25f)
-            val s11Db = (20.0 * log10(gammaMag)).toFloat().coerceIn(-40f, -0.2f)
-
-            SmithPoint(
-                freqOffsetRatio = df.toFloat(),
-                gammaReal = gRe.toFloat(),
-                gammaImag = gIm.toFloat(),
-                vswr = vswr,
-                s11Db = s11Db,
-            )
-        }
+    // Series RLC at resonance, normalized R=1.10 and Q=5.2. No port data is available.
+    private val smithCurve = List(25) { idx ->
+        val df = (idx - 12) / 100.0
+        val r = 1.10
+        val x = r * 5.2 * (1.0 + df - 1.0 / (1.0 + df))
+        val denominator = (r + 1) * (r + 1) + x * x
+        val re = (r * r + x * x - 1) / denominator
+        val im = 2 * x / denominator
+        val magnitude = hypot(re, im)
+        SmithPoint(df.toFloat(), re.toFloat(), im.toFloat(),
+            ((1 + magnitude) / (1 - magnitude)).toFloat(), (20 * log10(magnitude)).toFloat())
     }
 
     internal fun lobeRadius(
